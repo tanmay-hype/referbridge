@@ -1,0 +1,9 @@
+:root {
+  color-scheme: light;
+  --ink: oklch(0.33 0.035 167);
+  --muted: oklch(0.54 0.03 160);
+  --paper: oklch(0.98 0.012 108);
+  --accent: oklch(0.91 0.16 126);
+  --line: oklch(0.91 0.018 145);
+  --olive: oklch(0.57 0.09 132);
+}

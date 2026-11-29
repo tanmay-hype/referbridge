@@ -1,0 +1,4 @@
+# Production deployment is intentionally not wired until production secrets,
+# persistence, proxy/TLS, health checks, and backup procedures are implemented
+# and reviewed. See docs/RUNBOOK.md and Phase 7 in progress.md.
+services: {}

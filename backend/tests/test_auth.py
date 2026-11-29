@@ -1,0 +1,821 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import defaultdict
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core.config import Settings
+from app.core.security import hash_csrf_token, hash_session_token
+from app.db.base import Base
+from app.main import create_app
+from app.modules.auth.models import AuthSession, EmailToken, User
+from app.modules.onboarding.models import ReferrerProfile
+
+
+class CapturingEmailSender:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, str, str]] = []
+
+    async def send_code(self, email: str, purpose: str, code: str) -> None:
+        self.messages.append((email, purpose, code))
+
+    def latest_code(self, purpose: str) -> str:
+        return next(
+            code
+            for _, message_purpose, code in reversed(self.messages)
+            if message_purpose == purpose
+        )
+
+
+class MemoryRateLimitRedis:
+    def __init__(self) -> None:
+        self.entries: dict[str, list[float]] = defaultdict(list)
+
+    async def eval(
+        self,
+        _script: str,
+        _key_count: int,
+        key: str,
+        window_ms: int,
+        limit: int,
+        _nonce: str,
+    ) -> int:
+        now = time.monotonic()
+        window_seconds = window_ms / 1000
+        self.entries[key] = [
+            timestamp
+            for timestamp in self.entries[key]
+            if timestamp > now - window_seconds
+        ]
+        if len(self.entries[key]) >= limit:
+            return 0
+        self.entries[key].append(now)
+        return 1
+
+
+@pytest.fixture
+def auth_client(
+    tmp_path: Path,
+) -> Iterator[tuple[TestClient, CapturingEmailSender, Any]]:
+    database_path = tmp_path / "auth.sqlite"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def enable_sqlite_foreign_keys(connection: Any, _: Any) -> None:
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    async def create_tables() -> None:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    asyncio.run(create_tables())
+    asyncio.run(engine.dispose())
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    sender = CapturingEmailSender()
+    app = create_app(
+        Settings(
+            app_env="test",
+            app_secret_key="test-key-with-at-least-thirty-two-characters",
+            database_url=f"sqlite+aiosqlite:///{database_path}",
+            redis_url="redis://localhost:6379/0",
+            smtp_host="localhost",
+            smtp_port=1025,
+            smtp_from="ReferBridge <test@example.test>",
+            smtp_username=None,
+            smtp_password=None,
+            smtp_use_tls=False,
+            allowed_origins=("http://localhost:3000",),
+        ),
+        session_factory=factory,
+        email_sender=sender,
+        redis_client=MemoryRateLimitRedis(),
+        check_redis_on_startup=False,
+    )
+    with TestClient(app) as client:
+        yield client, sender, engine
+    asyncio.run(engine.dispose())
+
+
+def register(client: TestClient, email: str = "person@example.com") -> None:
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "correct horse battery staple",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        },
+    )
+    assert response.status_code == 202
+
+
+def verify_email(
+    client: TestClient, sender: CapturingEmailSender, email: str = "person@example.com"
+) -> None:
+    response = client.post(
+        "/api/v1/auth/email-verification/confirm",
+        json={"email": email, "code": sender.latest_code("email_verification")},
+    )
+    assert response.status_code == 200
+
+
+def login(
+    client: TestClient,
+    email: str = "person@example.com",
+    password: str = "correct horse battery staple",
+) -> str:
+    response = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": password}
+    )
+    assert response.status_code == 200
+    assert "httponly" in response.headers["set-cookie"].lower()
+    assert any(
+        header.startswith("rb_csrf=") and "Path=/" in header
+        for header in response.headers.get_list("set-cookie")
+    )
+    assert any(
+        header.startswith("rb_session=") and "Path=/api/v1;" in header
+        for header in response.headers.get_list("set-cookie")
+    )
+    return client.cookies["rb_csrf"]
+
+
+def test_registration_verification_login_and_csrf_logout(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, engine = auth_client
+    register(client, "Person@Example.com")
+
+    unverified_login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "person@example.com",
+            "password": "correct horse battery staple",
+        },
+    )
+    assert unverified_login.status_code == 403
+    verify_email(client, sender, "person@example.com")
+
+    csrf_token = login(client)
+    session_token = client.cookies["rb_session"]
+
+    async def read_stored_hashes() -> tuple[str, str]:
+        async with async_sessionmaker(engine)() as session:
+            auth_session = await session.scalar(select(AuthSession))
+            assert auth_session is not None
+            return auth_session.token_hash, auth_session.csrf_hash
+
+    stored_session_hash, stored_csrf_hash = asyncio.run(read_stored_hashes())
+    assert stored_session_hash == hash_session_token(session_token)
+    assert stored_session_hash != session_token
+    assert stored_csrf_hash == hash_csrf_token(csrf_token)
+
+    current = client.get("/api/v1/auth/me")
+    assert current.status_code == 200
+    assert current.json()["email"] == "person@example.com"
+    assert current.json()["consent_version"] == "referbridge-v1"
+
+    missing_csrf = client.post("/api/v1/auth/logout")
+    assert missing_csrf.status_code == 403
+    logout_response = client.post(
+        "/api/v1/auth/logout", headers={"X-CSRF-Token": csrf_token}
+    )
+    assert logout_response.status_code == 204
+    assert any(
+        header.startswith("rb_session=") and "Path=/api/v1/auth;" in header
+        for header in logout_response.headers.get_list("set-cookie")
+    )
+    assert any(
+        header.startswith("rb_session=") and "Path=/api/v1;" in header
+        for header in logout_response.headers.get_list("set-cookie")
+    )
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_duplicate_registration_and_unknown_reset_do_not_disclose_accounts(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, _ = auth_client
+    register(client)
+    first_response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "person@example.com",
+            "password": "correct horse battery staple",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        },
+    )
+    assert first_response.status_code == 202
+    assert len(sender.messages) == 1
+
+    known_reset = client.post(
+        "/api/v1/auth/password-reset/request",
+        json={"email": "person@example.com"},
+    )
+    unknown_reset = client.post(
+        "/api/v1/auth/password-reset/request",
+        json={"email": "unknown@example.com"},
+    )
+    assert known_reset.status_code == unknown_reset.status_code == 202
+    assert known_reset.json() == unknown_reset.json()
+    assert len(sender.messages) == 2
+
+
+def test_email_code_attempts_are_bounded_and_codes_are_single_use(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, engine = auth_client
+    register(client)
+    real_code = sender.latest_code("email_verification")
+
+    async def read_code_hash() -> str:
+        async with async_sessionmaker(engine)() as session:
+            token = await session.scalar(select(EmailToken))
+            assert token is not None
+            return token.code_hash
+
+    assert asyncio.run(read_code_hash()) != real_code
+    wrong_code = "111111" if real_code == "000000" else "000000"
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/auth/email-verification/confirm",
+            json={"email": "person@example.com", "code": wrong_code},
+        )
+        assert response.status_code == 400
+    expired_by_attempt_limit = client.post(
+        "/api/v1/auth/email-verification/confirm",
+        json={
+            "email": "person@example.com",
+            "code": sender.latest_code("email_verification"),
+        },
+    )
+    assert expired_by_attempt_limit.status_code == 400
+
+
+def test_password_reset_revokes_existing_sessions_and_updates_password(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, _ = auth_client
+    register(client)
+    verify_email(client, sender)
+    csrf_token = login(client)
+
+    reset_requested = client.post(
+        "/api/v1/auth/password-reset/request",
+        json={"email": "person@example.com"},
+    )
+    assert reset_requested.status_code == 202
+    reset_code = sender.latest_code("password_reset")
+    reset = client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={
+            "email": "person@example.com",
+            "code": reset_code,
+            "new_password": "a much safer new passphrase",
+        },
+    )
+    assert reset.status_code == 200
+    assert "rb_session" not in client.cookies
+    assert client.get("/api/v1/auth/me").status_code == 401
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "person@example.com",
+                "password": "correct horse battery staple",
+            },
+        ).status_code
+        == 401
+    )
+
+    login(client, password="a much safer new passphrase")
+    reused_code = client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={
+            "email": "person@example.com",
+            "code": reset_code,
+            "new_password": "another safe passphrase",
+        },
+    )
+    assert reused_code.status_code == 400
+    assert csrf_token
+
+
+def test_sessions_are_owned_revocable_and_account_deletion_is_confirmed(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, engine = auth_client
+    register(client)
+    verify_email(client, sender)
+    login(client)
+    first_session_id = client.get("/api/v1/auth/sessions").json()[0]["id"]
+    login(client)
+    sessions = client.get("/api/v1/auth/sessions").json()
+    assert len(sessions) == 2
+    assert sum(item["current"] for item in sessions) == 1
+    primary_csrf = client.cookies["rb_csrf"]
+    with TestClient(client.app) as other_client:
+        register(other_client, "other@example.com")
+        verify_email(other_client, sender, "other@example.com")
+        other_csrf = login(other_client, "other@example.com")
+        cross_account_revoke = other_client.delete(
+            f"/api/v1/auth/sessions/{first_session_id}",
+            headers={"X-CSRF-Token": other_csrf},
+        )
+        assert cross_account_revoke.status_code == 404
+
+    revoked = client.delete(
+        f"/api/v1/auth/sessions/{first_session_id}",
+        headers={"X-CSRF-Token": primary_csrf},
+    )
+    assert revoked.status_code == 204
+    assert len(client.get("/api/v1/auth/sessions").json()) == 1
+
+    invalid_confirmation = client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers={"X-CSRF-Token": client.cookies["rb_csrf"]},
+        json={"email": "person@example.com", "password": "wrong password"},
+    )
+    assert invalid_confirmation.status_code == 400
+    deleted = client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers={"X-CSRF-Token": client.cookies["rb_csrf"]},
+        json={
+            "email": "person@example.com",
+            "password": "correct horse battery staple",
+        },
+    )
+    assert deleted.status_code == 204
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+    async def count_deleted_account_records() -> tuple[int, int, int, list[str]]:
+        async with async_sessionmaker(engine)() as session:
+            return (
+                len(
+                    (
+                        await session.scalars(
+                            select(User).where(User.email == "person@example.com")
+                        )
+                    ).all()
+                ),
+                len(
+                    (
+                        await session.scalars(
+                            select(AuthSession)
+                            .join(User)
+                            .where(User.email == "person@example.com")
+                        )
+                    ).all()
+                ),
+                len(
+                    (
+                        await session.scalars(
+                            select(EmailToken)
+                            .join(User)
+                            .where(User.email == "person@example.com")
+                        )
+                    ).all()
+                ),
+                list((await session.scalars(select(User.email))).all()),
+            )
+
+    assert asyncio.run(count_deleted_account_records()) == (
+        0,
+        0,
+        0,
+        ["other@example.com"],
+    )
+
+
+def test_origin_and_rate_limit_guards(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, _, _ = auth_client
+    body = {
+        "email": "person@example.com",
+        "password": "correct horse battery staple",
+        "terms_accepted": True,
+        "privacy_accepted": True,
+    }
+    rejected_origin = client.post(
+        "/api/v1/auth/register",
+        json=body,
+        headers={"Origin": "https://attacker.example"},
+    )
+    assert rejected_origin.status_code == 403
+
+    for _ in range(5):
+        assert client.post("/api/v1/auth/register", json=body).status_code == 202
+    rate_limited = client.post("/api/v1/auth/register", json=body)
+    assert rate_limited.status_code == 429
+    assert rate_limited.headers["Retry-After"] == "3600"
+
+
+def test_candidate_onboarding_tracks_completeness_and_consent(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, _ = auth_client
+    register(client)
+    verify_email(client, sender)
+    csrf_token = login(client)
+    headers = {"X-CSRF-Token": csrf_token}
+
+    empty_profile = client.get("/api/v1/onboarding")
+    assert empty_profile.status_code == 200
+    assert empty_profile.json() == {"candidate": None, "referrer": None}
+
+    candidate_body = {
+        "full_name": "Avery Candidate",
+        "headline": "Backend engineer",
+        "location": "Bengaluru",
+        "years_experience": 4,
+        "target_roles": ["Backend Engineer"],
+        "skills": ["Python", "PostgreSQL"],
+        "discovery_consent": True,
+        "identity_reveal_consent": False,
+    }
+    missing_csrf = client.put("/api/v1/onboarding/candidate", json=candidate_body)
+    assert missing_csrf.status_code == 403
+    profile = client.put(
+        "/api/v1/onboarding/candidate", headers=headers, json=candidate_body
+    )
+    assert profile.status_code == 200
+    assert profile.json()["completeness"] == 100
+    assert profile.json()["discovery_consent_at"] is not None
+    assert profile.json()["identity_reveal_consent_at"] is None
+
+    updated = client.put(
+        "/api/v1/onboarding/candidate",
+        headers=headers,
+        json={
+            "full_name": "Avery Candidate",
+            "headline": "Backend engineer",
+            "location": "",
+            "years_experience": 4,
+            "target_roles": [],
+            "skills": [],
+            "discovery_consent": False,
+            "identity_reveal_consent": True,
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["completeness"] == 50
+    assert updated.json()["discovery_consent_at"] is None
+    assert updated.json()["identity_reveal_consent_at"] is not None
+
+
+def test_referrer_work_email_verification_quota_and_pause_mode(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, _ = auth_client
+    register(client)
+    verify_email(client, sender)
+    csrf_token = login(client)
+    headers = {"X-CSRF-Token": csrf_token}
+    profile_body = {
+        "full_name": "Riley Referrer",
+        "job_title": "Staff Engineer",
+        "company_name": "Example Labs",
+        "work_email": "riley@example.com",
+        "paused": False,
+    }
+
+    saved = client.put(
+        "/api/v1/onboarding/referrer", headers=headers, json=profile_body
+    )
+    assert saved.status_code == 200
+    assert saved.json()["can_accept_requests"] is False
+    assert saved.json()["monthly_request_quota"] == 5
+
+    requested = client.post(
+        "/api/v1/onboarding/referrer/work-email/request", headers=headers
+    )
+    assert requested.status_code == 202
+    code = sender.latest_code("referrer_work_email")
+    wrong_code = "111111" if code != "111111" else "000000"
+    invalid = client.post(
+        "/api/v1/onboarding/referrer/work-email/confirm",
+        headers=headers,
+        json={"work_email": "riley@example.com", "code": wrong_code},
+    )
+    assert invalid.status_code == 400
+    wrong_recipient = client.post(
+        "/api/v1/onboarding/referrer/work-email/confirm",
+        headers=headers,
+        json={"work_email": "other@example.com", "code": code},
+    )
+    assert wrong_recipient.status_code == 400
+
+    verified = client.post(
+        "/api/v1/onboarding/referrer/work-email/confirm",
+        headers=headers,
+        json={"work_email": "riley@example.com", "code": code},
+    )
+    assert verified.status_code == 200
+    assert verified.json()["work_email_verified_at"] is not None
+    assert verified.json()["company_domain_verified"] is True
+    assert verified.json()["can_accept_requests"] is True
+
+    paused = client.put(
+        "/api/v1/onboarding/referrer",
+        headers=headers,
+        json={**profile_body, "paused": True},
+    )
+    assert paused.status_code == 200
+    assert paused.json()["paused"] is True
+    assert paused.json()["can_accept_requests"] is False
+
+    changed_email = client.put(
+        "/api/v1/onboarding/referrer",
+        headers=headers,
+        json={**profile_body, "work_email": "riley@new.example.com"},
+    )
+    assert changed_email.status_code == 200
+    assert changed_email.json()["work_email_verified_at"] is None
+    assert changed_email.json()["company_domain_verified"] is False
+    assert changed_email.json()["can_accept_requests"] is False
+
+
+def set_up_verified_user(
+    client: TestClient, sender: CapturingEmailSender, email: str
+) -> str:
+    register(client, email)
+    verify_email(client, sender, email)
+    return login(client, email)
+
+
+def save_candidate_for_discovery(
+    client: TestClient, csrf_token: str, name: str
+) -> None:
+    response = client.put(
+        "/api/v1/onboarding/candidate",
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "full_name": name,
+            "headline": "Platform engineer",
+            "location": "Bengaluru",
+            "years_experience": 6,
+            "target_roles": ["Platform Engineer"],
+            "skills": ["Python", "PostgreSQL"],
+            "discovery_consent": True,
+            "identity_reveal_consent": False,
+        },
+    )
+    assert response.status_code == 200
+
+
+def create_verified_referrer(
+    client: TestClient,
+    sender: CapturingEmailSender,
+    email: str,
+    name: str,
+    company: str,
+) -> tuple[str, str]:
+    csrf_token = set_up_verified_user(client, sender, email)
+    headers = {"X-CSRF-Token": csrf_token}
+    profile = client.put(
+        "/api/v1/onboarding/referrer",
+        headers=headers,
+        json={
+            "full_name": name,
+            "job_title": "Senior Engineer",
+            "company_name": company,
+            "work_email": email,
+            "paused": False,
+        },
+    )
+    assert profile.status_code == 200
+    requested = client.post(
+        "/api/v1/onboarding/referrer/work-email/request", headers=headers
+    )
+    assert requested.status_code == 202
+    verified = client.post(
+        "/api/v1/onboarding/referrer/work-email/confirm",
+        headers=headers,
+        json={
+            "work_email": email,
+            "code": sender.latest_code("referrer_work_email"),
+        },
+    )
+    assert verified.status_code == 200
+    return csrf_token, verified.json()["alias"]
+
+
+def test_blind_discovery_request_state_machine_idor_and_quota(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    candidate_client, sender, engine = auth_client
+    candidate_csrf = set_up_verified_user(
+        candidate_client, sender, "candidate-one@example.com"
+    )
+    discovery_before_consent = candidate_client.get("/api/v1/discovery/referrers")
+    assert discovery_before_consent.status_code == 409
+    save_candidate_for_discovery(
+        candidate_client, candidate_csrf, "Private Candidate One"
+    )
+
+    with TestClient(candidate_client.app) as referrer_client:
+        referrer_csrf, referrer_alias = create_verified_referrer(
+            referrer_client,
+            sender,
+            "referrer-one@example.com",
+            "Private Referrer One",
+            "Example Labs",
+        )
+        with TestClient(candidate_client.app) as second_referrer_client:
+            _, second_referrer_alias = create_verified_referrer(
+                second_referrer_client,
+                sender,
+                "referrer-two@example.com",
+                "Private Referrer Two",
+                "Other Labs",
+            )
+            assert second_referrer_alias != referrer_alias
+            first_page = candidate_client.get("/api/v1/discovery/referrers?limit=1")
+            assert first_page.status_code == 200
+            first_result = first_page.json()
+            assert len(first_result["items"]) == 1
+            assert first_result["items"][0]["alias"] in {
+                referrer_alias,
+                second_referrer_alias,
+            }
+            assert first_result["next_cursor"]
+            assert set(first_result["items"][0]) == {
+                "alias",
+                "job_title",
+                "company_name",
+            }
+            assert "Private Referrer" not in first_page.text
+            assert "referrer-one@example.com" not in first_page.text
+
+            second_page = candidate_client.get(
+                "/api/v1/discovery/referrers",
+                params={"limit": 1, "cursor": first_result["next_cursor"]},
+            )
+            assert second_page.status_code == 200
+            second_result = second_page.json()
+            assert len(second_result["items"]) == 1
+            assert (
+                second_result["items"][0]["alias"] != first_result["items"][0]["alias"]
+            )
+            assert second_result["next_cursor"] is None
+            tampered_cursor = first_result["next_cursor"][:-1] + (
+                "A" if first_result["next_cursor"][-1] != "A" else "B"
+            )
+            tampered_cursor = (
+                "A" if tampered_cursor[0] != "A" else "B"
+            ) + tampered_cursor[1:]
+            invalid_cursor = candidate_client.get(
+                "/api/v1/discovery/referrers",
+                params={"cursor": tampered_cursor},
+            )
+            assert invalid_cursor.status_code == 400
+            company_filter = candidate_client.get(
+                "/api/v1/discovery/referrers",
+                params={"company": "example labs"},
+            )
+            assert company_filter.status_code == 200
+            assert [item["alias"] for item in company_filter.json()["items"]] == [
+                referrer_alias
+            ]
+
+            request_payload = {
+                "referrer_alias": referrer_alias,
+                "target_role": "Platform Engineer",
+                "job_url": "https://jobs.example.com/platform",
+                "message": (
+                    "I am interested in the platform team and have relevant "
+                    "production Python experience."
+                ),
+            }
+            created = candidate_client.post(
+                "/api/v1/referrals",
+                headers={"X-CSRF-Token": candidate_csrf},
+                json=request_payload,
+            )
+            assert created.status_code == 201
+            referral_id = created.json()["id"]
+            duplicate = candidate_client.post(
+                "/api/v1/referrals",
+                headers={"X-CSRF-Token": candidate_csrf},
+                json=request_payload,
+            )
+            assert duplicate.status_code == 409
+
+            initial_inbox = referrer_client.get("/api/v1/referrals/inbox")
+            assert initial_inbox.status_code == 200
+            inbox_item = initial_inbox.json()[0]
+            assert inbox_item["candidate"]["alias"]
+            assert "id" not in inbox_item["candidate"]
+            assert inbox_item["candidate_name"] is None
+            assert inbox_item["candidate_email"] is None
+            assert "Private Candidate One" not in initial_inbox.text
+            assert "candidate-one@example.com" not in initial_inbox.text
+
+            with TestClient(candidate_client.app) as second_candidate:
+                second_candidate_csrf = set_up_verified_user(
+                    second_candidate, sender, "candidate-two@example.com"
+                )
+                save_candidate_for_discovery(
+                    second_candidate,
+                    second_candidate_csrf,
+                    "Private Candidate Two",
+                )
+                foreign_withdraw = second_candidate.post(
+                    f"/api/v1/referrals/{referral_id}/withdraw",
+                    headers={"X-CSRF-Token": second_candidate_csrf},
+                )
+                assert foreign_withdraw.status_code == 404
+                foreign_consent = second_candidate.post(
+                    f"/api/v1/referrals/{referral_id}/identity-consent",
+                    headers={"X-CSRF-Token": second_candidate_csrf},
+                    json={"consent": True},
+                )
+                assert foreign_consent.status_code == 404
+
+                with TestClient(candidate_client.app) as unrelated_referrer:
+                    unrelated_csrf = set_up_verified_user(
+                        unrelated_referrer,
+                        sender,
+                        "unrelated@example.com",
+                    )
+                    foreign_decision = unrelated_referrer.post(
+                        f"/api/v1/referrals/{referral_id}/decision",
+                        headers={"X-CSRF-Token": unrelated_csrf},
+                        json={"decision": "accept"},
+                    )
+                    assert foreign_decision.status_code == 404
+
+                accepted = referrer_client.post(
+                    f"/api/v1/referrals/{referral_id}/decision",
+                    headers={"X-CSRF-Token": referrer_csrf},
+                    json={"decision": "accept"},
+                )
+                assert accepted.status_code == 200
+                assert accepted.json()["state"] == "accepted"
+                assert accepted.json()["candidate_name"] is None
+                repeated_decision = referrer_client.post(
+                    f"/api/v1/referrals/{referral_id}/decision",
+                    headers={"X-CSRF-Token": referrer_csrf},
+                    json={"decision": "decline"},
+                )
+                assert repeated_decision.status_code == 409
+
+                consent = candidate_client.post(
+                    f"/api/v1/referrals/{referral_id}/identity-consent",
+                    headers={"X-CSRF-Token": candidate_csrf},
+                    json={"consent": True},
+                )
+                assert consent.status_code == 200
+                revealed_inbox = referrer_client.get("/api/v1/referrals/inbox")
+                revealed = revealed_inbox.json()[0]
+                assert revealed["candidate_name"] == "Private Candidate One"
+                assert revealed["candidate_email"] == "candidate-one@example.com"
+
+                second_request = candidate_client.post(
+                    "/api/v1/referrals",
+                    headers={"X-CSRF-Token": candidate_csrf},
+                    json={
+                        **request_payload,
+                        "referrer_alias": second_referrer_alias,
+                    },
+                )
+                assert second_request.status_code == 201
+                withdrawn = candidate_client.post(
+                    f"/api/v1/referrals/{second_request.json()['id']}/withdraw",
+                    headers={"X-CSRF-Token": candidate_csrf},
+                )
+                assert withdrawn.status_code == 200
+                assert withdrawn.json()["state"] == "withdrawn"
+
+                async def limit_referrer_quota() -> None:
+                    async with async_sessionmaker(engine)() as session:
+                        profile = await session.scalar(
+                            select(ReferrerProfile)
+                            .join(User, User.id == ReferrerProfile.user_id)
+                            .where(User.email == "referrer-one@example.com")
+                        )
+                        assert profile is not None
+                        profile.monthly_request_quota = 1
+                        await session.commit()
+
+                asyncio.run(limit_referrer_quota())
+                over_quota = second_candidate.post(
+                    "/api/v1/referrals",
+                    headers={"X-CSRF-Token": second_candidate_csrf},
+                    json=request_payload,
+                )
+                assert over_quota.status_code == 409
