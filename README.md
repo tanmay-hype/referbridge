@@ -1,16 +1,12 @@
 # ReferBridge
 
 ReferBridge is a privacy-first platform for connecting job candidates with
-employee referrers. This repository is being built in working, verifiable
-increments; see [progress.md](./progress.md) for phase status and
-[memory.md](./memory.md) for durable project invariants.
-
+employee referrers. 
 ## Current status
 
 Phases 1–3 provide the runnable foundation, account lifecycle, and candidate/
 referrer onboarding. Phase 4 is underway: blind discovery and referral
-requests are being added. See [progress.md](./progress.md) for phase status.
-
+requests are being added.
 ## Prerequisites
 
 - Docker with the Compose plugin
