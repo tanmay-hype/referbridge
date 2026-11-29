@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limit import rate_limit
 from app.core.security import utc_now
 from app.db.session import get_db
 from app.modules.auth.dependencies import (
@@ -40,6 +41,9 @@ PENDING = "pending"
 ACCEPTED = "accepted"
 DECLINED = "declined"
 WITHDRAWN = "withdrawn"
+referral_creation_rate_limit = Depends(
+    rate_limit("referral-create", limit=10, window_seconds=3600)
+)
 
 
 def current_month_start(now: datetime) -> datetime:
@@ -78,7 +82,9 @@ async def require_candidate_profile(
     session: AsyncSession, user_id: UUID
 ) -> CandidateProfile:
     profile = await session.scalar(
-        select(CandidateProfile).where(CandidateProfile.user_id == user_id)
+        select(CandidateProfile)
+        .where(CandidateProfile.user_id == user_id)
+        .with_for_update()
     )
     if profile is None:
         raise HTTPException(
@@ -113,7 +119,12 @@ async def require_eligible_referrer(
         )
 
 
-@router.post("", response_model=ReferralCreateResponse, status_code=201)
+@router.post(
+    "",
+    response_model=ReferralCreateResponse,
+    status_code=201,
+    dependencies=[referral_creation_rate_limit],
+)
 async def create_referral_request(
     body: ReferralRequestCreate,
     authenticated: Annotated[AuthenticatedSession, Depends(require_csrf)],
@@ -219,7 +230,9 @@ async def list_referrer_inbox(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[ReferrerReferralResponse]:
     referrer = await session.scalar(
-        select(ReferrerProfile).where(ReferrerProfile.user_id == authenticated.user.id)
+        select(ReferrerProfile)
+        .where(ReferrerProfile.user_id == authenticated.user.id)
+        .with_for_update()
     )
     if referrer is None:
         return []
@@ -301,9 +314,12 @@ async def decide_referral_request(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only pending requests can be decided",
         )
+    if body.decision == "accept":
+        await require_eligible_referrer(session, referrer)
     referral.state = ACCEPTED if body.decision == "accept" else DECLINED
     referral.resolved_at = utc_now()
     await session.commit()
+    await session.refresh(referral)
     candidate = await session.get(CandidateProfile, referral.candidate_profile_id)
     if candidate is None:
         raise RuntimeError("Referral request references a missing candidate profile")
@@ -375,6 +391,7 @@ async def withdraw_referral_request(
     referral.state = WITHDRAWN
     referral.resolved_at = utc_now()
     await session.commit()
+    await session.refresh(referral)
     referrer = await session.get(ReferrerProfile, referral.referrer_profile_id)
     if referrer is None:
         raise RuntimeError("Referral request references a missing referrer profile")

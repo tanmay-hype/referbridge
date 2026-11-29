@@ -50,7 +50,7 @@ def rate_limit(name: str, *, limit: int, window_seconds: int) -> Callable[..., o
         except RedisError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Authentication service temporarily unavailable",
+                detail="Rate limiting service temporarily unavailable",
             ) from exc
         if not allowed:
             raise HTTPException(

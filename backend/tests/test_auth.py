@@ -636,7 +636,7 @@ def test_blind_discovery_request_state_machine_idor_and_quota(
             "Example Labs",
         )
         with TestClient(candidate_client.app) as second_referrer_client:
-            _, second_referrer_alias = create_verified_referrer(
+            second_referrer_csrf, second_referrer_alias = create_verified_referrer(
                 second_referrer_client,
                 sender,
                 "referrer-two@example.com",
@@ -759,6 +759,30 @@ def test_blind_discovery_request_state_machine_idor_and_quota(
                     )
                     assert foreign_decision.status_code == 404
 
+                referrer_profile = {
+                    "full_name": "Private Referrer One",
+                    "job_title": "Senior Engineer",
+                    "company_name": "Example Labs",
+                    "work_email": "referrer-one@example.com",
+                }
+                paused = referrer_client.put(
+                    "/api/v1/onboarding/referrer",
+                    headers={"X-CSRF-Token": referrer_csrf},
+                    json={**referrer_profile, "paused": True},
+                )
+                assert paused.status_code == 200
+                paused_accept = referrer_client.post(
+                    f"/api/v1/referrals/{referral_id}/decision",
+                    headers={"X-CSRF-Token": referrer_csrf},
+                    json={"decision": "accept"},
+                )
+                assert paused_accept.status_code == 409
+                resumed = referrer_client.put(
+                    "/api/v1/onboarding/referrer",
+                    headers={"X-CSRF-Token": referrer_csrf},
+                    json={**referrer_profile, "paused": False},
+                )
+                assert resumed.status_code == 200
                 accepted = referrer_client.post(
                     f"/api/v1/referrals/{referral_id}/decision",
                     headers={"X-CSRF-Token": referrer_csrf},
@@ -800,6 +824,22 @@ def test_blind_discovery_request_state_machine_idor_and_quota(
                 )
                 assert withdrawn.status_code == 200
                 assert withdrawn.json()["state"] == "withdrawn"
+                declined_request = candidate_client.post(
+                    "/api/v1/referrals",
+                    headers={"X-CSRF-Token": candidate_csrf},
+                    json={
+                        **request_payload,
+                        "referrer_alias": second_referrer_alias,
+                    },
+                )
+                assert declined_request.status_code == 201
+                declined = second_referrer_client.post(
+                    f"/api/v1/referrals/{declined_request.json()['id']}/decision",
+                    headers={"X-CSRF-Token": second_referrer_csrf},
+                    json={"decision": "decline"},
+                )
+                assert declined.status_code == 200
+                assert declined.json()["state"] == "declined"
 
                 async def limit_referrer_quota() -> None:
                     async with async_sessionmaker(engine)() as session:

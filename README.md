@@ -8,8 +8,8 @@ increments; see [progress.md](./progress.md) for phase status and
 ## Current status
 
 Phases 1–3 provide the runnable foundation, account lifecycle, and candidate/
-referrer onboarding. Blind discovery and referral requests are the next
-implementation phase. See [progress.md](./progress.md) for phase status.
+referrer onboarding. Phase 4 is underway: blind discovery and referral
+requests are being added. See [progress.md](./progress.md) for phase status.
 
 ## Prerequisites
 
@@ -39,6 +39,8 @@ request bodies, session-cookie/CSRF behavior, and rate limits are documented in
 After signing in, use `/onboarding` to create a candidate or referrer profile.
 Referrers verify work-email access with a code delivered to that address; this
 proves mailbox/domain control, not employment independently.
+Candidates use `/candidate` for discovery and request tracking; referrers use
+`/referrer` to review and decide on requests.
 
 The MinIO, ClamAV, and Mailpit support services are behind the `support`
 Compose profile so the initial development loop stays lightweight. They are
