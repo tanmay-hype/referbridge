@@ -16,6 +16,9 @@ export default function AppLayout({
           <Link className="nav-link" href="/referrer">
             Inbox
           </Link>
+          <Link className="nav-link" href="/notifications">
+            Notifications
+          </Link>
           <Link className="nav-link" href="/onboarding">
             Your profile
           </Link>

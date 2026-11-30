@@ -15,6 +15,8 @@ from app.modules.files import models as file_models
 from app.modules.integrations import models as integration_models
 from app.modules.onboarding import models as onboarding_models
 from app.modules.referrals import models as referral_models
+from app.modules.moderation import models as moderation_models
+from app.modules.notifications import models as notification_models
 
 _ = (
     auth_models,
@@ -22,6 +24,8 @@ _ = (
     integration_models,
     onboarding_models,
     referral_models,
+    moderation_models,
+    notification_models,
 )
 config = context.config
 if config.config_file_name is not None:

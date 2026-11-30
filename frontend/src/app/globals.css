@@ -64,6 +64,78 @@ input:focus-visible {
   gap: 28px;
 }
 
+.notification-page {
+  padding-top: 56px;
+  padding-bottom: 80px;
+}
+
+.notification-page h1 {
+  margin-bottom: 12px;
+}
+
+.notification-intro,
+.notification-empty {
+  color: var(--muted);
+}
+
+.notification-list {
+  display: grid;
+  gap: 12px;
+  margin: 32px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.notification-item.unread {
+  border-left: 4px solid var(--olive);
+}
+
+.notification-item h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.notification-item p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.notification-item time,
+.notification-read {
+  color: var(--olive);
+  font-size: 13px;
+}
+
+.notification-read {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.notification-error {
+  color: #a22620;
+}
+
+@media (max-width: 640px) {
+  .notification-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
 .nav-login,
 .text-link,
 .auth-switch a,

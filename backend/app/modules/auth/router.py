@@ -54,6 +54,7 @@ from app.modules.auth.schemas import (
 from app.modules.auth.service import consume_email_code, issue_email_code
 from app.modules.files.models import CandidateResume
 from app.modules.files.storage import PrivateFileStorage, StorageUnavailable
+from app.modules.moderation.models import record_audit_event
 from app.modules.onboarding.models import CandidateProfile
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,13 @@ async def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email or password is incorrect",
         )
+    if user.banned_at is not None and (
+        user.ban_expires_at is None or user.ban_expires_at > utc_now()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email or password is incorrect",
+        )
     if user.email_verified_at is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -465,6 +473,13 @@ async def delete_account(
                     "not completed"
                 ),
             ) from exc
+    await record_audit_event(
+        session,
+        actor_user_id=authenticated.user.id,
+        event_type="account.deleted",
+        entity_type="user",
+        entity_id=authenticated.user.id,
+    )
     await session.delete(authenticated.user)
     await session.commit()
     clear_session_cookies(response, request)

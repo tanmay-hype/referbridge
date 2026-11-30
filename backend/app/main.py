@@ -28,6 +28,10 @@ from app.modules.files.storage import PrivateFileStorage, S3PrivateFileStorage
 from app.modules.integrations.models import CandidateIntegration
 from app.modules.integrations.providers import ProfileFetcher, PublicProfileFetcher
 from app.modules.integrations.router import router as integrations_router
+from app.modules.moderation.models import AuditEvent, ModerationReport
+from app.modules.moderation.router import moderation_router, reports_router
+from app.modules.notifications.models import Notification
+from app.modules.notifications.router import router as notifications_router
 from app.modules.onboarding.models import (
     CandidateProfile,
     Company,
@@ -47,6 +51,9 @@ _ = (
     CandidateProfile,
     CandidateResume,
     CandidateIntegration,
+    AuditEvent,
+    ModerationReport,
+    Notification,
     Company,
     CompanyDomain,
     ReferrerProfile,
@@ -122,6 +129,9 @@ def create_app(
     app.include_router(referrals_router)
     app.include_router(files_router)
     app.include_router(integrations_router)
+    app.include_router(notifications_router)
+    app.include_router(reports_router)
+    app.include_router(moderation_router)
 
     @app.middleware("http")
     async def enforce_origin_and_security_headers(
@@ -163,6 +173,9 @@ def create_app(
                 "/api/v1/referrals",
                 "/api/v1/files",
                 "/api/v1/candidate/integrations",
+                "/api/v1/notifications",
+                "/api/v1/reports",
+                "/api/v1/moderation",
             )
         ):
             response.headers["Cache-Control"] = "no-store"

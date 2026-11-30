@@ -4,13 +4,14 @@ import asyncio
 import time
 from collections import defaultdict
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import Settings
@@ -27,7 +28,9 @@ from app.modules.integrations.providers import (
     ProfileProviderUnavailable,
     ProfileSnapshot,
 )
+from app.modules.notifications.models import Notification
 from app.modules.onboarding.models import ReferrerProfile
+from app.workers.phase6 import run_once
 
 
 class CapturingEmailSender:
@@ -36,6 +39,9 @@ class CapturingEmailSender:
 
     async def send_code(self, email: str, purpose: str, code: str) -> None:
         self.messages.append((email, purpose, code))
+
+    async def send_notification(self, email: str, subject: str, body: str) -> None:
+        self.messages.append((email, subject, body))
 
     def latest_code(self, purpose: str) -> str:
         return next(
@@ -1223,3 +1229,194 @@ def test_candidate_profile_integrations_are_private_and_failure_safe(
             return len((await session.scalars(select(CandidateIntegration))).all())
 
     assert asyncio.run(count_integrations()) == 0
+
+
+def test_phase6_notifications_reports_moderation_audit_and_bans(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    candidate_client, sender, engine = auth_client
+    candidate_csrf = set_up_verified_user(
+        candidate_client, sender, "phase6-candidate@example.com"
+    )
+    save_candidate_for_discovery(
+        candidate_client, candidate_csrf, "Phase Six Candidate"
+    )
+
+    with TestClient(candidate_client.app) as referrer_client:
+        referrer_csrf, referrer_alias = create_verified_referrer(
+            referrer_client,
+            sender,
+            "phase6-referrer@example.com",
+            "Phase Six Referrer",
+            "Example Labs",
+        )
+        referral = candidate_client.post(
+            "/api/v1/referrals",
+            headers={"X-CSRF-Token": candidate_csrf},
+            json={
+                "referrer_alias": referrer_alias,
+                "target_role": "Platform Engineer",
+                "message": (
+                    "I have relevant experience and would appreciate your "
+                    "consideration for this role."
+                ),
+            },
+        )
+        assert referral.status_code == 201
+        referral_id = referral.json()["id"]
+
+        referrer_notifications = referrer_client.get("/api/v1/notifications")
+        assert referrer_notifications.status_code == 200
+        notification = referrer_notifications.json()[0]
+        assert notification["title"] == "New referral request"
+        stream = referrer_client.get("/api/v1/notifications/stream")
+        assert stream.status_code == 200
+        assert stream.headers["content-type"].startswith("text/event-stream")
+        assert f"id: {notification['id']}" in stream.text
+        assert "event: notification" in stream.text
+        assert notification["title"] in stream.text
+        assert (
+            candidate_client.post(
+                f"/api/v1/notifications/{notification['id']}/read",
+                headers={"X-CSRF-Token": candidate_csrf},
+            ).status_code
+            == 404
+        )
+
+        report = candidate_client.post(
+            "/api/v1/reports",
+            headers={"X-CSRF-Token": candidate_csrf},
+            json={
+                "referral_id": referral_id,
+                "reason": "privacy",
+                "details": "The other participant shared private information.",
+            },
+        )
+        assert report.status_code == 201
+        assert report.json()["status"] == "open"
+        assert (
+            candidate_client.post(
+                "/api/v1/reports",
+                headers={"X-CSRF-Token": candidate_csrf},
+                json={
+                    "referral_id": referral_id,
+                    "reason": "privacy",
+                    "details": "The other participant shared private information.",
+                },
+            ).status_code
+            == 409
+        )
+
+        with TestClient(candidate_client.app) as moderator_client:
+            moderator_csrf = set_up_verified_user(
+                moderator_client, sender, "phase6-moderator@example.com"
+            )
+            assert moderator_client.get("/api/v1/moderation/reports").status_code == 403
+
+            async def promote_moderator() -> None:
+                async with async_sessionmaker(engine)() as session:
+                    user = await session.scalar(
+                        select(User).where(User.email == "phase6-moderator@example.com")
+                    )
+                    assert user is not None
+                    user.is_moderator = True
+                    await session.commit()
+
+            asyncio.run(promote_moderator())
+            queue = moderator_client.get("/api/v1/moderation/reports")
+            assert queue.status_code == 200
+            assert len(queue.json()) == 1
+            decision = moderator_client.post(
+                f"/api/v1/moderation/reports/{report.json()['id']}/decision",
+                headers={"X-CSRF-Token": moderator_csrf},
+                json={"decision": "resolve"},
+            )
+            assert decision.status_code == 200
+            assert decision.json()["status"] == "resolved"
+
+            events = moderator_client.get("/api/v1/moderation/audit")
+            assert events.status_code == 200
+            events_by_type = {event["event_type"]: event for event in events.json()}
+            assert {
+                "referral.created",
+                "report.created",
+                "report.resolved",
+            }.issubset(events_by_type)
+            assert events_by_type["referral.created"]["entity_id"] == referral_id
+            assert events_by_type["report.created"]["entity_id"] == report.json()["id"]
+            assert moderator_client.get("/api/v1/moderation/metrics").status_code == 200
+
+            async def candidate_user_id() -> str:
+                async with async_sessionmaker(engine)() as session:
+                    user = await session.scalar(
+                        select(User).where(User.email == "phase6-candidate@example.com")
+                    )
+                    assert user is not None
+                    return str(user.id)
+
+            target_id = asyncio.run(candidate_user_id())
+            banned = moderator_client.post(
+                f"/api/v1/moderation/users/{target_id}/ban",
+                headers={"X-CSRF-Token": moderator_csrf},
+                json={"reason": "Repeated abuse reports."},
+            )
+            assert banned.status_code == 204
+            assert candidate_client.get("/api/v1/auth/me").status_code == 401
+            unbanned = moderator_client.post(
+                f"/api/v1/moderation/users/{target_id}/unban",
+                headers={"X-CSRF-Token": moderator_csrf},
+            )
+            assert unbanned.status_code == 204
+            login(candidate_client, "phase6-candidate@example.com")
+            assert candidate_client.get("/api/v1/auth/me").status_code == 200
+
+        async def deliver_queued_email() -> None:
+            async with async_sessionmaker(engine)() as session:
+                candidate = await session.scalar(
+                    select(User).where(User.email == "phase6-candidate@example.com")
+                )
+                assert candidate is not None
+                session.add(
+                    Notification(
+                        user_id=candidate.id,
+                        kind="test.expired",
+                        title="Expired notification",
+                        message="This notification should be removed.",
+                        expires_at=datetime.now(UTC) - timedelta(days=1),
+                    )
+                )
+                await session.commit()
+            await run_once(async_sessionmaker(engine), sender)
+
+        asyncio.run(deliver_queued_email())
+        assert any(
+            subject == "New referral request" for _, subject, _ in sender.messages
+        )
+
+        async def check_notification_delivery_and_expiry() -> tuple[bool, int]:
+            async with async_sessionmaker(engine)() as session:
+                notification = await session.scalar(
+                    select(Notification).where(
+                        Notification.title == "New referral request"
+                    )
+                )
+                expired_count = await session.scalar(
+                    select(func.count(Notification.id)).where(
+                        Notification.title == "Expired notification"
+                    )
+                )
+                return (
+                    notification is not None and notification.email_sent_at is not None,
+                    expired_count or 0,
+                )
+
+        delivered, expired_count = asyncio.run(check_notification_delivery_and_expiry())
+        assert delivered
+        assert expired_count == 0
+        assert (
+            referrer_client.post(
+                f"/api/v1/notifications/{notification['id']}/read",
+                headers={"X-CSRF-Token": referrer_csrf},
+            ).status_code
+            == 204
+        )

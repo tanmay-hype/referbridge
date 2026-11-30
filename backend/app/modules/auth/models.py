@@ -4,6 +4,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -25,6 +26,14 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     email_verified_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
+    is_moderator: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
+    banned_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    ban_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    ban_expires_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )
     terms_accepted_at: Mapped[datetime] = mapped_column(UTCDateTime())

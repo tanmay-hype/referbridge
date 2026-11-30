@@ -1,4 +1,4 @@
-.PHONY: dev down test integration-test lint migrate seed scan
+.PHONY: dev down test integration-test lint migrate seed scan worker
 
 dev:
 	docker compose up --build
@@ -26,3 +26,6 @@ seed:
 scan:
 	cd backend && uv run --extra dev pip-audit
 	cd frontend && npm audit
+
+worker:
+	cd backend && uv run python -m app.workers.phase6

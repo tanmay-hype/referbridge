@@ -49,7 +49,24 @@ async def require_authenticated(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required"
         )
+    if user.banned_at is not None and (
+        user.ban_expires_at is None or user.ban_expires_at > utc_now()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account access is restricted",
+        )
     return AuthenticatedSession(auth_session=auth_session, user=user)
+
+
+async def require_moderator(
+    authenticated: Annotated[AuthenticatedSession, Depends(require_authenticated)],
+) -> AuthenticatedSession:
+    if not authenticated.user.is_moderator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Moderator access required"
+        )
+    return authenticated
 
 
 async def require_csrf(

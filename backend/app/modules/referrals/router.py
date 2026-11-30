@@ -17,6 +17,8 @@ from app.modules.auth.dependencies import (
     require_csrf,
 )
 from app.modules.auth.models import User
+from app.modules.moderation.models import record_audit_event
+from app.modules.notifications.service import add_notification
 from app.modules.onboarding.models import (
     CandidateProfile,
     CompanyDomain,
@@ -182,6 +184,22 @@ async def create_referral_request(
         message=body.message,
     )
     session.add(referral)
+    await session.flush()
+    await add_notification(
+        session,
+        referrer.user_id,
+        "referral.received",
+        "New referral request",
+        "A candidate has sent you a referral request. Review it in your inbox.",
+    )
+    await record_audit_event(
+        session,
+        actor_user_id=authenticated.user.id,
+        event_type="referral.created",
+        entity_type="referral_request",
+        entity_id=referral.id,
+        details={"state": PENDING},
+    )
     await session.commit()
     await session.refresh(referral)
     return ReferralCreateResponse(
@@ -318,11 +336,30 @@ async def decide_referral_request(
         await require_eligible_referrer(session, referrer)
     referral.state = ACCEPTED if body.decision == "accept" else DECLINED
     referral.resolved_at = utc_now()
-    await session.commit()
-    await session.refresh(referral)
     candidate = await session.get(CandidateProfile, referral.candidate_profile_id)
     if candidate is None:
         raise RuntimeError("Referral request references a missing candidate profile")
+    await add_notification(
+        session,
+        candidate.user_id,
+        f"referral.{referral.state}",
+        "Referral request update",
+        (
+            "Your referral request was accepted."
+            if referral.state == ACCEPTED
+            else "Your referral request was declined."
+        ),
+    )
+    await record_audit_event(
+        session,
+        actor_user_id=authenticated.user.id,
+        event_type=f"referral.{referral.state}",
+        entity_type="referral_request",
+        entity_id=referral.id,
+        details={"state": referral.state},
+    )
+    await session.commit()
+    await session.refresh(referral)
     candidate_name = None
     candidate_email = None
     if referral.identity_reveal_consented_at is not None:
@@ -390,11 +427,26 @@ async def withdraw_referral_request(
         )
     referral.state = WITHDRAWN
     referral.resolved_at = utc_now()
-    await session.commit()
-    await session.refresh(referral)
     referrer = await session.get(ReferrerProfile, referral.referrer_profile_id)
     if referrer is None:
         raise RuntimeError("Referral request references a missing referrer profile")
+    await add_notification(
+        session,
+        referrer.user_id,
+        "referral.withdrawn",
+        "Referral request withdrawn",
+        "A candidate has withdrawn a pending referral request.",
+    )
+    await record_audit_event(
+        session,
+        actor_user_id=authenticated.user.id,
+        event_type="referral.withdrawn",
+        entity_type="referral_request",
+        entity_id=referral.id,
+        details={"state": WITHDRAWN},
+    )
+    await session.commit()
+    await session.refresh(referral)
     return candidate_referral_response(referral, referrer)
 
 
@@ -436,6 +488,26 @@ async def consent_to_identity_reveal(
         )
     if referral.identity_reveal_consented_at is None:
         referral.identity_reveal_consented_at = utc_now()
+        referrer = await session.get(ReferrerProfile, referral.referrer_profile_id)
+        if referrer is None:
+            raise RuntimeError("Referral request references a missing referrer profile")
+        await add_notification(
+            session,
+            referrer.user_id,
+            "referral.identity_shared",
+            "Candidate identity shared",
+            (
+                "The candidate has consented to share their name and email for this "
+                "request."
+            ),
+        )
+        await record_audit_event(
+            session,
+            actor_user_id=authenticated.user.id,
+            event_type="referral.identity_shared",
+            entity_type="referral_request",
+            entity_id=referral.id,
+        )
         await session.commit()
     return ReferralIdentityConsentResponse(
         id=referral.id,
