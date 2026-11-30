@@ -14,7 +14,7 @@ dependencies = [
     "python-multipart==0.0.34",
     "pymupdf==1.28.2",
     "redis==7.4.1",
-    "sqlalchemy==2.0.58",
+    "sqlalchemy==2.1.9",
     "uvicorn[standard]==0.34.2",
 ]
 
