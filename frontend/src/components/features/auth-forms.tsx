@@ -59,7 +59,7 @@ export function RegisterForm({ signupRole }: { signupRole: SignupRole }) {
   }
 
   return (
-    <form className="auth-form" onSubmit={handleSubmit}>
+    <form className="auth-form signup-form" onSubmit={handleSubmit}>
       <label>
         {signupRole === "referrer" ? "Company email address" : "Email address"}
         <input

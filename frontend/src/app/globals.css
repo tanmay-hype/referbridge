@@ -251,10 +251,50 @@ footer {
 }
 
 .auth-shell {
+  position: relative;
+  isolation: isolate;
   width: min(460px, calc(100% - 36px));
   min-height: 100vh;
   margin: 0 auto;
   padding: 28px 0 56px;
+}
+
+.auth-shell::before,
+.auth-shell::after {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+}
+
+.auth-shell > * {
+  position: relative;
+  z-index: 1;
+}
+
+.auth-shell::before {
+  background:
+    radial-gradient(ellipse at 18% 24%, rgb(146 183 106 / 42%), transparent 36%),
+    radial-gradient(ellipse at 82% 72%, rgb(201 216 154 / 46%), transparent 38%);
+  animation: auth-glow-drift 18s ease-in-out infinite alternate;
+}
+
+.auth-shell::after {
+  background:
+    radial-gradient(ellipse at 78% 18%, rgb(214 224 173 / 44%), transparent 32%),
+    radial-gradient(ellipse at 24% 84%, rgb(163 194 147 / 36%), transparent 36%);
+  animation: auth-glow-drift 25s ease-in-out infinite alternate-reverse;
+}
+
+@keyframes auth-glow-drift {
+  from {
+    transform: translate3d(-2%, -1%, 0) scale(1);
+  }
+
+  to {
+    transform: translate3d(2%, 1%, 0) scale(1.06);
+  }
 }
 
 .auth-brand {
@@ -354,6 +394,10 @@ footer {
   min-height: 48px;
   border: 0;
   cursor: pointer;
+}
+
+.signup-form .form-button {
+  justify-self: center;
 }
 
 .form-button:disabled,
@@ -805,5 +849,10 @@ footer {
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+
+  .auth-shell::before,
+  .auth-shell::after {
+    animation: none;
   }
 }
