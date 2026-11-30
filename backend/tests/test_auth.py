@@ -162,12 +162,17 @@ def auth_client(
     asyncio.run(engine.dispose())
 
 
-def register(client: TestClient, email: str = "person@example.com") -> None:
+def register(
+    client: TestClient,
+    email: str = "person@example.com",
+    signup_role: str = "candidate",
+) -> None:
     response = client.post(
         "/api/v1/auth/register",
         json={
             "email": email,
             "password": "correct horse battery staple",
+            "signup_role": signup_role,
             "terms_accepted": True,
             "privacy_accepted": True,
         },
@@ -256,6 +261,63 @@ def test_registration_verification_login_and_csrf_logout(
         for header in logout_response.headers.get_list("set-cookie")
     )
     assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_referrer_signup_requires_company_email_and_candidate_accepts_any_email(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, _ = auth_client
+    terms = {
+        "password": "correct horse battery staple",
+        "terms_accepted": True,
+        "privacy_accepted": True,
+    }
+
+    personal_referrer = client.post(
+        "/api/v1/auth/register",
+        json={
+            **terms,
+            "email": "referrer@gmail.com",
+            "signup_role": "referrer",
+        },
+    )
+    assert personal_referrer.status_code == 422
+    assert "company-issued email" in personal_referrer.json()["detail"]
+
+    register(client, "candidate@gmail.com")
+    verify_email(client, sender, "candidate@gmail.com")
+    candidate_csrf = login(client, "candidate@gmail.com")
+    assert client.get("/api/v1/auth/me").json()["signup_role"] == "candidate"
+    candidate_referrer_profile = client.put(
+        "/api/v1/onboarding/referrer",
+        headers={"X-CSRF-Token": candidate_csrf},
+        json={
+            "full_name": "Candidate Account",
+            "job_title": "Engineer",
+            "company_name": "Example Labs",
+            "work_email": "candidate@example.com",
+            "paused": False,
+        },
+    )
+    assert candidate_referrer_profile.status_code == 422
+
+    register(client, "employee@example.com", signup_role="referrer")
+    verify_email(client, sender, "employee@example.com")
+    referrer_csrf = login(client, "employee@example.com")
+    assert client.get("/api/v1/auth/me").json()["signup_role"] == "referrer"
+    referrer_candidate_profile = client.put(
+        "/api/v1/onboarding/candidate",
+        headers={"X-CSRF-Token": referrer_csrf},
+        json={
+            "full_name": "Referrer Account",
+            "headline": "Engineer",
+            "target_roles": [],
+            "skills": [],
+            "discovery_consent": False,
+            "identity_reveal_consent": False,
+        },
+    )
+    assert referrer_candidate_profile.status_code == 200
 
 
 def test_duplicate_registration_and_unknown_reset_do_not_disclose_accounts(
@@ -491,7 +553,11 @@ def test_candidate_onboarding_tracks_completeness_and_consent(
 
     empty_profile = client.get("/api/v1/onboarding")
     assert empty_profile.status_code == 200
-    assert empty_profile.json() == {"candidate": None, "referrer": None}
+    assert empty_profile.json() == {
+        "signup_role": "candidate",
+        "candidate": None,
+        "referrer": None,
+    }
 
     candidate_body = {
         "full_name": "Avery Candidate",
@@ -537,9 +603,9 @@ def test_referrer_work_email_verification_quota_and_pause_mode(
     auth_client: tuple[TestClient, CapturingEmailSender, Any],
 ) -> None:
     client, sender, _ = auth_client
-    register(client)
-    verify_email(client, sender)
-    csrf_token = login(client)
+    register(client, "riley@example.com", signup_role="referrer")
+    verify_email(client, sender, "riley@example.com")
+    csrf_token = login(client, "riley@example.com")
     headers = {"X-CSRF-Token": csrf_token}
     profile_body = {
         "full_name": "Riley Referrer",
@@ -606,9 +672,12 @@ def test_referrer_work_email_verification_quota_and_pause_mode(
 
 
 def set_up_verified_user(
-    client: TestClient, sender: CapturingEmailSender, email: str
+    client: TestClient,
+    sender: CapturingEmailSender,
+    email: str,
+    signup_role: str = "candidate",
 ) -> str:
-    register(client, email)
+    register(client, email, signup_role)
     verify_email(client, sender, email)
     return login(client, email)
 
@@ -640,7 +709,7 @@ def create_verified_referrer(
     name: str,
     company: str,
 ) -> tuple[str, str]:
-    csrf_token = set_up_verified_user(client, sender, email)
+    csrf_token = set_up_verified_user(client, sender, email, "referrer")
     headers = {"X-CSRF-Token": csrf_token}
     profile = client.put(
         "/api/v1/onboarding/referrer",

@@ -37,6 +37,12 @@ shared domain data and is retained in the verified-domain registry; mailbox
 verification alone is not independent proof of employment. These features are
 development-only until the retention and deletion policy is finalized.
 
+Signup lets a person choose candidate or referrer. Candidate signup accepts any
+valid email; referrer signup requires email and work-mailbox verification and
+rejects common consumer-mail providers. This provider list cannot prove
+employment or enumerate every personal mail service. Referrer profile creation
+also rejects accounts registered with common consumer-mail providers.
+
 Discovery and referral responses use allowlisted fields and stable random
 aliases rather than profile/user IDs or account emails. Candidate names and
 account emails remain unavailable to referrers until the candidate separately

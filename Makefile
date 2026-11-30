@@ -21,7 +21,7 @@ migrate:
 	docker compose exec -T api alembic upgrade head
 
 seed:
-	@echo "No seed data is required; users create accounts through the API."
+	cd backend && uv run python -m app.seed_dev --confirm-local-development
 
 scan:
 	cd backend && uv run --extra dev pip-audit

@@ -18,6 +18,7 @@ from app.modules.auth.dependencies import (
     require_csrf,
 )
 from app.modules.auth.email import EmailDeliveryError, EmailSender
+from app.modules.auth.email_policy import is_company_email
 from app.modules.auth.service import (
     EmailPurpose,
     consume_email_code,
@@ -131,6 +132,7 @@ async def get_onboarding(
         select(ReferrerProfile).where(ReferrerProfile.user_id == authenticated.user.id)
     )
     return OnboardingResponse(
+        signup_role=authenticated.user.signup_role,
         candidate=candidate_response(candidate) if candidate is not None else None,
         referrer=referrer_response(referrer) if referrer is not None else None,
     )
@@ -177,6 +179,14 @@ async def save_referrer_profile(
     authenticated: Annotated[AuthenticatedSession, Depends(require_csrf)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> ReferrerProfileResponse:
+    if not is_company_email(authenticated.user.email):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Referrer profiles require an account registered with a "
+                "company-issued email address."
+            ),
+        )
     work_email = str(body.work_email).strip().lower()
     domain = work_email.rsplit("@", maxsplit=1)[1]
     profile = await session.scalar(

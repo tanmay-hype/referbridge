@@ -369,6 +369,17 @@ footer {
   font-size: 13px;
 }
 
+.account-type-switch {
+  display: block;
+  margin: 14px auto 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .form-feedback {
   margin: 0;
   padding: 11px 12px;
@@ -660,6 +671,22 @@ footer {
   color: var(--ink);
   font-weight: 700;
   cursor: pointer;
+}
+
+.role-choice {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  justify-items: center;
+  text-align: center;
+}
+
+.role-choice-label {
+  display: block;
+}
+
+.role-choice .field-hint {
+  display: block;
 }
 
 .session-list {

@@ -27,6 +27,13 @@ standard FastAPI error shape (`{"detail":"..."}`). Auth responses are marked
 | `POST /logout` | Revoke the current session. Requires CSRF token. |
 | `GET /me` | Return the authenticated account and recorded consent timestamps/version. |
 | `GET /data-export` | Download a private JSON export of account/profile data, referral participation, resume metadata, integrations, notifications, reports, and the caller's audit events. Password hashes, session tokens, CSRF values, and private object-storage keys are excluded. |
+
+`POST /api/v1/auth/register` accepts `signup_role` (`candidate` or `referrer`,
+defaulting to `candidate` for existing API clients). Candidate registration
+accepts any valid email. Referrer registration rejects common personal-mail
+providers and requires email verification; company-issued email access is also
+verified during referrer onboarding. Referrer profile creation also rejects
+accounts registered with common personal-mail providers.
 | `GET /sessions` | List the current account's unexpired sessions. |
 | `DELETE /sessions/{session_id}` | Revoke one of the current account's sessions. Requires CSRF token. |
 | `POST /password-reset/request` | Send a reset code when the account exists; returns a generic `202` response either way. |

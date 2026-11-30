@@ -9,6 +9,9 @@
 - Dependency readiness: `GET http://localhost:8000/api/v1/health/ready`
 - Web: `http://localhost:3000`
 - Run API tests/lint/type checks: `make test` and the backend commands in CI.
+- Create example candidates, referrers, and moderator accounts locally with
+  `make seed`. Generated passwords are printed once; the seed refuses existing
+  seed addresses and is restricted to development plus a loopback DB.
 - Run a low-volume readiness load smoke test: `make load-smoke`.
 - Run the browser smoke suite: from `frontend`, run
   `npx playwright install --with-deps chromium && npm run test:e2e`.

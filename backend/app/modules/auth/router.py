@@ -41,6 +41,7 @@ from app.modules.auth.dependencies import (
     require_csrf,
 )
 from app.modules.auth.email import EmailDeliveryError, EmailSender
+from app.modules.auth.email_policy import is_company_email
 from app.modules.auth.models import AuthSession, User
 from app.modules.auth.privacy import build_data_export
 from app.modules.auth.schemas import (
@@ -150,6 +151,7 @@ def user_response(user: User) -> UserResponse:
     return UserResponse(
         id=user.id,
         email=user.email,
+        signup_role=user.signup_role,
         email_verified_at=user.email_verified_at,
         terms_accepted_at=user.terms_accepted_at,
         privacy_accepted_at=user.privacy_accepted_at,
@@ -175,6 +177,14 @@ async def register(
             detail="Terms and privacy consent are required",
         )
     email = str(body.email).strip().lower()
+    if body.signup_role == "referrer" and not is_company_email(email):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Referrers must sign up with a company-issued email address. "
+                "Personal email providers are not accepted."
+            ),
+        )
     existing = await session.scalar(select(User.id).where(User.email == email))
     if existing is not None:
         return MessageResponse(message=SESSION_CREATED)
@@ -183,6 +193,7 @@ async def register(
     user = User(
         email=email,
         password_hash=await asyncio.to_thread(hash_password, body.password),
+        signup_role=body.signup_role,
         terms_accepted_at=now,
         privacy_accepted_at=now,
         consent_version=CONSENT_VERSION,

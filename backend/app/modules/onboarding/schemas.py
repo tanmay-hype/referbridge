@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
@@ -80,6 +80,7 @@ class ReferrerProfileResponse(BaseModel):
 
 
 class OnboardingResponse(BaseModel):
+    signup_role: Literal["candidate", "referrer"]
     candidate: CandidateProfileResponse | None
     referrer: ReferrerProfileResponse | None
 

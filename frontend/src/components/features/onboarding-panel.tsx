@@ -34,6 +34,7 @@ type ReferrerProfile = {
 };
 
 type Onboarding = {
+  signup_role: Role;
   candidate: CandidateProfile | null;
   referrer: ReferrerProfile | null;
 };
@@ -79,6 +80,7 @@ export function OnboardingPanel() {
         if (!data || !active) {
           return;
         }
+        setRole(data.referrer ? "referrer" : data.signup_role);
         setCandidate(data.candidate);
         setReferrer(data.referrer);
         if (data.candidate) {

@@ -8,6 +8,7 @@ import type { FormEvent } from "react";
 import { apiRequest } from "@/lib/api";
 
 type Message = { message: string };
+type SignupRole = "candidate" | "referrer";
 
 function useFormStatus() {
   const [busy, setBusy] = useState(false);
@@ -36,7 +37,7 @@ function useFormStatus() {
   return { busy, error, notice, setBusy, setError, setNotice, submit };
 }
 
-export function RegisterForm() {
+export function RegisterForm({ signupRole }: { signupRole: SignupRole }) {
   const { busy, error, notice, setNotice, submit } = useFormStatus();
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -48,6 +49,7 @@ export function RegisterForm() {
         body: JSON.stringify({
           email: data.get("email"),
           password: data.get("password"),
+          signup_role: signupRole,
           terms_accepted: data.get("terms") === "on",
           privacy_accepted: data.get("privacy") === "on",
         }),
@@ -59,8 +61,16 @@ export function RegisterForm() {
   return (
     <form className="auth-form" onSubmit={handleSubmit}>
       <label>
-        Email address
-        <input name="email" type="email" autoComplete="email" required />
+        {signupRole === "referrer" ? "Company email address" : "Email address"}
+        <input
+          name="email"
+          type="email"
+          autoComplete="email"
+          placeholder={
+            signupRole === "referrer" ? "you@company.com" : undefined
+          }
+          required
+        />
       </label>
       <label>
         Password

@@ -151,6 +151,7 @@ async def build_data_export(
         "account": {
             "id": user.id,
             "email": user.email,
+            "signup_role": user.signup_role,
             "email_verified_at": user.email_verified_at,
             "terms_accepted_at": user.terms_accepted_at,
             "privacy_accepted_at": user.privacy_accepted_at,

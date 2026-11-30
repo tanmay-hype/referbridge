@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
@@ -19,6 +19,7 @@ class MessageResponse(BaseModel):
 class RegisterRequest(AuthRequest):
     email: EmailStr
     password: Password
+    signup_role: Literal["candidate", "referrer"] = "candidate"
     terms_accepted: bool
     privacy_accepted: bool
 
@@ -55,6 +56,7 @@ class SessionResponse(BaseModel):
 class UserResponse(BaseModel):
     id: UUID
     email: EmailStr
+    signup_role: Literal["candidate", "referrer"]
     email_verified_at: datetime
     terms_accepted_at: datetime
     privacy_accepted_at: datetime

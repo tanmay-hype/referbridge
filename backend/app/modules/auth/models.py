@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -21,10 +22,19 @@ from app.db.types import UTCDateTime
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "signup_role IN ('candidate', 'referrer')",
+            name="signup_role_valid",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    signup_role: Mapped[Literal["candidate", "referrer"]] = mapped_column(
+        String(16), default="candidate", server_default="candidate"
+    )
     email_verified_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )
