@@ -15,7 +15,7 @@ dependencies = [
     "pymupdf==1.28.2",
     "redis==7.4.1",
     "sqlalchemy==2.0.58",
-    "uvicorn[standard]==0.34.2",
+    "uvicorn[standard]==0.54.0",
 ]
 
 [project.optional-dependencies]
