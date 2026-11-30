@@ -9,6 +9,7 @@ from app.modules.files.limits import (
     MAX_RENDERED_PIXELS,
     MAX_RESUME_PAGES,
     MAX_SANITIZED_RESUME_BYTES,
+    MAX_SOURCE_IMAGE_PIXELS,
 )
 
 RENDER_DPI = 96
@@ -40,6 +41,7 @@ def sanitize_resume(payload: bytes) -> bytes:
             )
 
         total_pixels = 0
+        total_source_image_pixels = 0
         for page_number in range(source.page_count):
             page = source.load_page(page_number)  # type: ignore[no-untyped-call]
             rect = page.rect
@@ -56,6 +58,11 @@ def sanitize_resume(payload: bytes) -> bytes:
             total_pixels += page_pixels
             if total_pixels > MAX_RENDERED_PIXELS:
                 raise InvalidResume("PDF exceeds the safe rendering limit")
+
+            for image in page.get_image_info():
+                total_source_image_pixels += image["width"] * image["height"]
+                if total_source_image_pixels > MAX_SOURCE_IMAGE_PIXELS:
+                    raise InvalidResume("PDF exceeds the safe image processing limit")
 
             pixmap = page.get_pixmap(dpi=RENDER_DPI, alpha=False, annots=False)
             sanitized_page = output.new_page(width=rect.width, height=rect.height)

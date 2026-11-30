@@ -10,6 +10,11 @@ import { apiRequest } from "@/lib/api";
 type Message = { message: string };
 type SignupRole = "candidate" | "referrer";
 
+const PASSWORD_PATTERN =
+  "(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9\\s]).{8,128}";
+const PASSWORD_TITLE =
+  "Use at least 8 characters, including an uppercase letter, a number, and a special character.";
+
 function useFormStatus() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -78,11 +83,12 @@ export function RegisterForm({ signupRole }: { signupRole: SignupRole }) {
           name="password"
           type="password"
           autoComplete="new-password"
-          minLength={12}
+          minLength={8}
           maxLength={128}
+          pattern={PASSWORD_PATTERN}
+          title={PASSWORD_TITLE}
           required
         />
-        <span className="field-hint">Use at least 12 characters.</span>
       </label>
       <label className="check-row">
         <input name="terms" type="checkbox" required />
@@ -335,8 +341,10 @@ export function PasswordResetForm() {
               name="password"
               type="password"
               autoComplete="new-password"
-              minLength={12}
+              minLength={8}
               maxLength={128}
+              pattern={PASSWORD_PATTERN}
+              title={PASSWORD_TITLE}
               required
             />
           </label>

@@ -16,7 +16,14 @@ test("visitor can reach the account creation form", async ({ page }) => {
     page.getByRole("heading", { name: "Create your candidate account" }),
   ).toBeVisible();
   await expect(page.getByLabel("Email address")).toBeVisible();
-  await expect(page.getByLabel(/Password/)).toBeVisible();
+  const password = page.getByLabel(/Password/);
+  await expect(password).toBeVisible();
+  await expect(password).toHaveAttribute("minlength", "8");
+  await expect(password).toHaveAttribute(
+    "pattern",
+    "(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9\\s]).{8,128}",
+  );
+  await expect(page.getByText("Use at least 12 characters.")).toHaveCount(0);
 });
 
 test("referrer signup clearly requires a company email", async ({ page }) => {

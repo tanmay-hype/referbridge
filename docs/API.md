@@ -20,7 +20,7 @@ standard FastAPI error shape (`{"detail":"..."}`). Auth responses are marked
 
 | Method and path | Behavior |
 |---|---|
-| `POST /register` | Create an account and send an email-verification code. Requires `email`, a 12–128 character `password`, and `terms_accepted: true` plus `privacy_accepted: true`. Returns a generic `202` response to avoid account enumeration. |
+| `POST /register` | Create an account and send an email-verification code. Requires a valid `email`, an 8–128 character password with an uppercase letter, a number, and a special character, and `terms_accepted: true` plus `privacy_accepted: true`. Returns a generic `202` response to avoid account enumeration. |
 | `POST /email-verification/request` | Send or resend verification code; returns the same generic response for eligible and unknown addresses. |
 | `POST /email-verification/confirm` | Verify an address with `email` and six-digit `code`. Codes expire after 15 minutes, allow at most five guesses, and can be consumed once. |
 | `POST /login` | Authenticate verified account with `email` and `password`; sets session and CSRF cookies. |
@@ -37,7 +37,7 @@ accounts registered with common personal-mail providers.
 | `GET /sessions` | List the current account's unexpired sessions. |
 | `DELETE /sessions/{session_id}` | Revoke one of the current account's sessions. Requires CSRF token. |
 | `POST /password-reset/request` | Send a reset code when the account exists; returns a generic `202` response either way. |
-| `POST /password-reset/confirm` | Consume a reset code and set a new password. Revokes all active sessions. |
+| `POST /password-reset/confirm` | Consume a reset code and set a password meeting the registration requirements. Revokes all active sessions. |
 | `DELETE /me` | Permanently delete the account after password confirmation. Requires CSRF token. |
 
 Session cookies are opaque, randomly generated, stored only as SHA-256 hashes,
@@ -121,13 +121,15 @@ They manage one resume owned by the signed-in candidate.
 | Method and path | Behavior |
 |---|---|
 | `GET /api/v1/files/resume` | Return the owner's resume metadata, or 404 when none exists. |
-| `POST /api/v1/files/resume` | CSRF-protected multipart PDF upload; 10 MiB maximum and five attempts per hour per client IP. Uploads are rejected unless both malware scans succeed. |
+| `POST /api/v1/files/resume` | CSRF-protected multipart PDF upload; 6 MiB maximum and five attempts per hour per client IP. Uploads are rejected unless both malware scans succeed. |
 | `GET /api/v1/files/resume/download-url` | Return a private object-storage URL valid for five minutes. Only the owner can request it. |
 | `DELETE /api/v1/files/resume` | Remove the owner's resume and private object. |
 
 The service scans the original PDF and stores only an image-only sanitized
 PDF. Rasterization strips searchable text, metadata, annotations, and active
-PDF content. A resume is not disclosed when candidate identity is shared with
+PDF content. Processing is bounded to 20 pages, 24 million rendered pixels,
+and 24 million source-image pixels; embedded files are not copied into the
+sanitized output. A resume is not disclosed when candidate identity is shared with
 a referrer; that requires a separate explicit document-sharing workflow.
 Account deletion removes the stored object first and is refused when storage
 cleanup cannot be completed. Enable the Compose `support` profile for local

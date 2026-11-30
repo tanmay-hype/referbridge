@@ -65,6 +65,8 @@ type ProfileIntegration = {
   synced_at: string;
 };
 
+const MAX_RESUME_BYTES = 6 * 1024 * 1024;
+
 const integrationProviders: Record<IntegrationProvider, string> = {
   github: "GitHub",
   leetcode: "LeetCode",
@@ -194,6 +196,15 @@ export default function CandidatePage() {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
+    const file = data.get("file");
+    if (!(file instanceof File)) {
+      setError("Choose a PDF resume to upload.");
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setError("Resume exceeds the 6 MiB upload limit.");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -423,7 +434,7 @@ export default function CandidatePage() {
         )}
         <form className="auth-form" onSubmit={uploadResume}>
           <label>
-            Upload or replace resume (PDF, max 10 MiB)
+            Upload or replace resume (PDF, max 6 MiB)
             <input
               accept="application/pdf,.pdf"
               name="file"

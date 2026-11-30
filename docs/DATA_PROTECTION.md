@@ -51,7 +51,8 @@ and visible to their selected referrer; the interface warns candidates not to
 include identifying details, but notes are not automatically scrubbed.
 
 Resume uploads are one PDF per candidate. The original is scanned and
-rasterized; only the image-only sanitized output is stored in private
+rasterized (maximum 6 MiB, 20 pages, 24 million rendered pixels, and 24 million
+source-image pixels); only the image-only sanitized output is stored in private
 S3-compatible storage. The filename is normalized to `resume.pdf`, while the
 object key and content hash are not exposed through the API. Only the candidate
 can request a five-minute signed download link. A resume is not shared with a

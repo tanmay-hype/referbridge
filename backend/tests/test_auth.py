@@ -19,6 +19,7 @@ from app.core.security import hash_csrf_token, hash_session_token
 from app.db.base import Base
 from app.main import create_app
 from app.modules.auth.models import AuthSession, EmailToken, User
+from app.modules.files.limits import MAX_RESUME_BYTES
 from app.modules.files.scanner import ScannerUnavailable
 from app.modules.files.storage import StorageUnavailable
 from app.modules.integrations.models import CandidateIntegration
@@ -32,6 +33,8 @@ from app.modules.moderation.models import AuditEvent
 from app.modules.notifications.models import Notification
 from app.modules.onboarding.models import ReferrerProfile
 from app.workers.phase6 import run_once
+
+TEST_PASSWORD = "StrongPass!2026"
 
 
 class CapturingEmailSender:
@@ -171,7 +174,7 @@ def register(
         "/api/v1/auth/register",
         json={
             "email": email,
-            "password": "correct horse battery staple",
+            "password": TEST_PASSWORD,
             "signup_role": signup_role,
             "terms_accepted": True,
             "privacy_accepted": True,
@@ -193,7 +196,7 @@ def verify_email(
 def login(
     client: TestClient,
     email: str = "person@example.com",
-    password: str = "correct horse battery staple",
+    password: str = TEST_PASSWORD,
 ) -> str:
     response = client.post(
         "/api/v1/auth/login", json={"email": email, "password": password}
@@ -221,7 +224,7 @@ def test_registration_verification_login_and_csrf_logout(
         "/api/v1/auth/login",
         json={
             "email": "person@example.com",
-            "password": "correct horse battery staple",
+            "password": TEST_PASSWORD,
         },
     )
     assert unverified_login.status_code == 403
@@ -268,7 +271,7 @@ def test_referrer_signup_requires_company_email_and_candidate_accepts_any_email(
 ) -> None:
     client, sender, _ = auth_client
     terms = {
-        "password": "correct horse battery staple",
+        "password": TEST_PASSWORD,
         "terms_accepted": True,
         "privacy_accepted": True,
     }
@@ -320,6 +323,47 @@ def test_referrer_signup_requires_company_email_and_candidate_accepts_any_email(
     assert referrer_candidate_profile.status_code == 200
 
 
+def test_registration_validates_email_and_password_policy(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, _, _ = auth_client
+    terms = {"terms_accepted": True, "privacy_accepted": True}
+
+    invalid_email_and_short_password = client.post(
+        "/api/v1/auth/register",
+        json={
+            **terms,
+            "email": "not-an-email",
+            "password": "Aa1!abc",
+        },
+    )
+    assert invalid_email_and_short_password.status_code == 422
+    errors = invalid_email_and_short_password.json()["detail"]
+    assert any(error["loc"][-1] == "email" for error in errors)
+    assert any(error["loc"][-1] == "password" for error in errors)
+
+    for password in ("aa1!bcde", "Aa!bcdeF", "Aa1 bcde"):
+        invalid_password = client.post(
+            "/api/v1/auth/register",
+            json={
+                **terms,
+                "email": "person@example.com",
+                "password": password,
+            },
+        )
+        assert invalid_password.status_code == 422
+
+    valid_eight_character_password = client.post(
+        "/api/v1/auth/register",
+        json={
+            **terms,
+            "email": "person@example.com",
+            "password": "Aa1!bcde",
+        },
+    )
+    assert valid_eight_character_password.status_code == 202
+
+
 def test_duplicate_registration_and_unknown_reset_do_not_disclose_accounts(
     auth_client: tuple[TestClient, CapturingEmailSender, Any],
 ) -> None:
@@ -329,7 +373,7 @@ def test_duplicate_registration_and_unknown_reset_do_not_disclose_accounts(
         "/api/v1/auth/register",
         json={
             "email": "person@example.com",
-            "password": "correct horse battery staple",
+            "password": TEST_PASSWORD,
             "terms_accepted": True,
             "privacy_accepted": True,
         },
@@ -400,7 +444,7 @@ def test_password_reset_revokes_existing_sessions_and_updates_password(
         json={
             "email": "person@example.com",
             "code": reset_code,
-            "new_password": "a much safer new passphrase",
+            "new_password": "SaferPass!2026",
         },
     )
     assert reset.status_code == 200
@@ -411,19 +455,19 @@ def test_password_reset_revokes_existing_sessions_and_updates_password(
             "/api/v1/auth/login",
             json={
                 "email": "person@example.com",
-                "password": "correct horse battery staple",
+                "password": TEST_PASSWORD,
             },
         ).status_code
         == 401
     )
 
-    login(client, password="a much safer new passphrase")
+    login(client, password="SaferPass!2026")
     reused_code = client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
             "email": "person@example.com",
             "code": reset_code,
-            "new_password": "another safe passphrase",
+            "new_password": "AnotherPass!2026",
         },
     )
     assert reused_code.status_code == 400
@@ -473,7 +517,7 @@ def test_sessions_are_owned_revocable_and_account_deletion_is_confirmed(
         headers={"X-CSRF-Token": client.cookies["rb_csrf"]},
         json={
             "email": "person@example.com",
-            "password": "correct horse battery staple",
+            "password": TEST_PASSWORD,
         },
     )
     assert deleted.status_code == 204
@@ -524,7 +568,7 @@ def test_origin_and_rate_limit_guards(
     client, _, _ = auth_client
     body = {
         "email": "person@example.com",
-        "password": "correct horse battery staple",
+        "password": TEST_PASSWORD,
         "terms_accepted": True,
         "privacy_accepted": True,
     }
@@ -1131,7 +1175,7 @@ def test_account_deletion_removes_private_resume(
         "DELETE",
         "/api/v1/auth/me",
         headers={"X-CSRF-Token": csrf_token},
-        json={"email": email, "password": "correct horse battery staple"},
+        json={"email": email, "password": TEST_PASSWORD},
     )
     assert deleted.status_code == 204
     assert not storage.objects
@@ -1166,19 +1210,53 @@ def test_resume_upload_fails_closed_and_enforces_size_limit(
     assert not storage.objects
 
     scanner.unavailable = False
+    max_size_pdf = pdf.ljust(MAX_RESUME_BYTES, b" ")
+    max_size_upload = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={
+            "file": (
+                "max-size.pdf",
+                max_size_pdf,
+                "application/pdf",
+            )
+        },
+    )
+    assert max_size_upload.status_code == 201
+    assert len(storage.objects) == 1
+
     oversized = client.post(
         "/api/v1/files/resume",
         headers=headers,
         files={
             "file": (
                 "oversized.pdf",
-                b"%PDF-" + b"x" * (10 * 1024 * 1024 + 1),
+                b"%PDF-" + b"x" * (MAX_RESUME_BYTES + 1),
                 "application/pdf",
             )
         },
     )
     assert oversized.status_code == 413
-    assert not storage.objects
+    assert len(storage.objects) == 1
+
+
+def test_resume_sanitizer_rejects_excessive_embedded_image_pixels() -> None:
+    import pymupdf
+
+    from app.modules.files.sanitizer import InvalidResume, sanitize_resume
+
+    document = pymupdf.open()  # type: ignore[no-untyped-call]
+    page = document.new_page()
+    image = pymupdf.Pixmap(  # type: ignore[no-untyped-call]
+        pymupdf.csGRAY, pymupdf.IRect(0, 0, 5000, 5000), 0  # type: ignore[no-untyped-call]
+    )
+    image.clear_with(255)  # type: ignore[no-untyped-call]
+    page.insert_image(page.rect, pixmap=image)  # type: ignore[no-untyped-call]
+    payload = cast(bytes, document.tobytes(deflate=True))  # type: ignore[no-untyped-call]
+    document.close()  # type: ignore[no-untyped-call]
+
+    with pytest.raises(InvalidResume, match="safe image processing limit"):
+        sanitize_resume(payload)
 
 
 def test_candidate_profile_integrations_are_private_and_failure_safe(
@@ -1297,7 +1375,7 @@ def test_candidate_profile_integrations_are_private_and_failure_safe(
         headers=headers,
         json={
             "email": "profile-integrations@example.com",
-            "password": "correct horse battery staple",
+            "password": TEST_PASSWORD,
         },
     )
     assert deleted.status_code == 204

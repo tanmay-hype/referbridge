@@ -1,10 +1,36 @@
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+)
 
-Password = Annotated[str, StringConstraints(min_length=12, max_length=128)]
+
+def validate_password_strength(value: str) -> str:
+    if not (
+        re.search(r"[A-Z]", value)
+        and re.search(r"[0-9]", value)
+        and re.search(r"[^A-Za-z0-9\s]", value)
+    ):
+        raise ValueError(
+            "Password must include an uppercase letter, a number, and "
+            "a special character"
+        )
+    return value
+
+
+Password = Annotated[
+    str,
+    StringConstraints(min_length=8, max_length=128),
+    AfterValidator(validate_password_strength),
+]
 OtpCode = Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 
 

@@ -70,7 +70,7 @@ async def read_upload(file: UploadFile) -> bytes:
             if len(payload) > MAX_RESUME_BYTES:
                 raise HTTPException(
                     status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail="Resume exceeds the 10 MiB upload limit",
+                    detail="Resume exceeds the 6 MiB upload limit",
                 )
         return bytes(payload)
     finally:

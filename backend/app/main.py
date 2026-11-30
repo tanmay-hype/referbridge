@@ -163,7 +163,7 @@ def create_app(
             if body_size > MAX_RESUME_BYTES + MAX_MULTIPART_OVERHEAD_BYTES:
                 return JSONResponse(
                     status_code=413,
-                    content={"detail": "Resume exceeds the 10 MiB upload limit"},
+                    content={"detail": "Resume exceeds the 6 MiB upload limit"},
                 )
         origin = request.headers.get("origin")
         if (
