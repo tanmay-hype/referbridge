@@ -1,6 +1,14 @@
 import pytest
+from pydantic import EmailStr, TypeAdapter
 
-from app.seed_dev import validate_seed_target
+from app.seed_dev import SEED_ACCOUNTS, validate_seed_target
+
+
+def test_seed_account_emails_are_accepted_by_auth_schema() -> None:
+    email_adapter = TypeAdapter(EmailStr)
+
+    for account in SEED_ACCOUNTS:
+        assert email_adapter.validate_python(account.email) == account.email
 
 
 def test_seed_target_requires_development_and_loopback_database() -> None:

@@ -33,18 +33,18 @@ class SeedAccount:
 
 
 SEED_ACCOUNTS = (
-    SeedAccount("candidate.one@example.test", "Jordan Lee", "candidate"),
-    SeedAccount("candidate.two@example.test", "Morgan Chen", "candidate"),
+    SeedAccount("candidate.one@example.com", "Jordan Lee", "candidate"),
+    SeedAccount("candidate.two@example.com", "Morgan Chen", "candidate"),
     SeedAccount(
-        "candidate.moderator@example.test",
+        "candidate.moderator@example.com",
         "Taylor Admin",
         "candidate",
         moderator=True,
     ),
-    SeedAccount("referrer.one@example.test", "Riley Patel", "referrer"),
-    SeedAccount("referrer.two@example.test", "Casey Kim", "referrer"),
+    SeedAccount("referrer.one@example.com", "Riley Patel", "referrer"),
+    SeedAccount("referrer.two@example.com", "Casey Kim", "referrer"),
     SeedAccount(
-        "referrer.moderator@example.test",
+        "referrer.moderator@example.com",
         "Avery Admin",
         "referrer",
         moderator=True,
@@ -107,7 +107,7 @@ async def seed_development_accounts(settings: Settings) -> dict[str, str]:
             await session.flush()
             domain = CompanyDomain(
                 company_id=company.id,
-                domain="example.test",
+                domain="example.com",
                 verified_at=now,
             )
             session.add(domain)
