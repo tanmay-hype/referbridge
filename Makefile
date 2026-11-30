@@ -1,4 +1,4 @@
-.PHONY: dev down test integration-test lint migrate seed scan worker
+.PHONY: dev down test integration-test lint migrate seed scan worker backup restore load-smoke
 
 dev:
 	docker compose up --build
@@ -29,3 +29,12 @@ scan:
 
 worker:
 	cd backend && uv run python -m app.workers.phase6
+
+backup:
+	./infra/scripts/backup-postgres.sh
+
+restore:
+	./infra/scripts/restore-postgres.sh "$(BACKUP_FILE)"
+
+load-smoke:
+	node infra/scripts/load-smoke.mjs

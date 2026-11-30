@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import Any, cast
@@ -8,6 +9,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -16,6 +20,7 @@ from sqlalchemy.ext.asyncio import (
 from starlette.middleware.base import RequestResponseEndpoint
 
 from app.core.config import Settings
+from app.core.database import postgres_ssl_context
 from app.db.base import Base
 from app.modules.auth.email import EmailSender, SMTPEmailSender
 from app.modules.auth.models import AuthSession, EmailToken, User
@@ -60,6 +65,7 @@ _ = (
     ReferralRequest,
 )
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -76,7 +82,13 @@ def create_app(
     app_settings = settings or Settings.from_env()
     owns_engine = session_factory is None
     if session_factory is None:
-        engine = create_async_engine(app_settings.database_url, pool_pre_ping=True)
+        engine = create_async_engine(
+            app_settings.database_url,
+            pool_pre_ping=True,
+            connect_args={"ssl": postgres_ssl_context()}
+            if app_settings.app_env == "production"
+            else {},
+        )
         factory = async_sessionmaker(
             engine, expire_on_commit=False, class_=AsyncSession
         )
@@ -165,6 +177,14 @@ def create_app(
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=()"
+        )
+        if app_settings.secure_cookies:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
         if request.url.path.startswith(
             (
                 "/api/v1/auth",
@@ -192,6 +212,20 @@ def create_app(
     @app.get("/api/v1/health", tags=["health"])
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/v1/health/ready", tags=["health"])
+    async def readiness() -> JSONResponse:
+        try:
+            async with factory() as session:
+                await session.execute(text("SELECT 1"))
+            await cast(Awaitable[bool], redis.ping())
+        except (SQLAlchemyError, RedisError, OSError):
+            logger.exception("Readiness check failed")
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready"},
+            )
+        return JSONResponse(content={"status": "ready"})
 
     return app
 

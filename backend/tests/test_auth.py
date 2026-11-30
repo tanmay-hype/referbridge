@@ -28,6 +28,7 @@ from app.modules.integrations.providers import (
     ProfileProviderUnavailable,
     ProfileSnapshot,
 )
+from app.modules.moderation.models import AuditEvent
 from app.modules.notifications.models import Notification
 from app.modules.onboarding.models import ReferrerProfile
 from app.workers.phase6 import run_once
@@ -54,6 +55,9 @@ class CapturingEmailSender:
 class MemoryRateLimitRedis:
     def __init__(self) -> None:
         self.entries: dict[str, list[float]] = defaultdict(list)
+
+    async def ping(self) -> bool:
+        return True
 
     async def eval(
         self,
@@ -923,17 +927,17 @@ def test_private_resume_upload_sanitization_download_and_deletion(
     save_candidate_for_discovery(client, csrf_token, "Resume Owner")
     storage = MemoryPrivateFileStorage()
     scanner = MemoryMalwareScanner()
-    client.app.state.file_storage = storage
-    client.app.state.malware_scanner = scanner
+    cast(FastAPI, client.app).state.file_storage = storage
+    cast(FastAPI, client.app).state.malware_scanner = scanner
     headers = {"X-CSRF-Token": csrf_token}
 
     def pdf_with_metadata(title: str) -> bytes:
-        document = pymupdf.open()
+        document = pymupdf.open()  # type: ignore[no-untyped-call]
         page = document.new_page(width=612, height=792)
         page.insert_text((72, 72), "Private searchable resume text")
         document.set_metadata({"title": title, "author": "Private Candidate"})
-        payload = document.tobytes()
-        document.close()
+        payload = cast(bytes, document.tobytes())  # type: ignore[no-untyped-call]
+        document.close()  # type: ignore[no-untyped-call]
         return payload
 
     original = pdf_with_metadata("Private original title")
@@ -977,7 +981,12 @@ def test_private_resume_upload_sanitization_download_and_deletion(
     assert uploaded.json()["file_name"] == "resume.pdf"
     assert "private-name" not in uploaded.text
     first_key = next(iter(storage.objects))
-    sanitized = pymupdf.open(stream=storage.objects[first_key], filetype="pdf")
+    sanitized = cast(
+        Any,
+        pymupdf.open(  # type: ignore[no-untyped-call]
+            stream=storage.objects[first_key], filetype="pdf"
+        ),
+    )
     assert sanitized.page_count == 1
     assert sanitized[0].get_text() == ""
     assert len(sanitized[0].get_images()) == 1
@@ -1034,13 +1043,13 @@ def test_account_deletion_removes_private_resume(
     csrf_token = set_up_verified_user(client, sender, email)
     save_candidate_for_discovery(client, csrf_token, "Resume Deletion")
     storage = MemoryPrivateFileStorage()
-    client.app.state.file_storage = storage
-    client.app.state.malware_scanner = MemoryMalwareScanner()
+    cast(FastAPI, client.app).state.file_storage = storage
+    cast(FastAPI, client.app).state.malware_scanner = MemoryMalwareScanner()
 
-    document = pymupdf.open()
+    document = pymupdf.open()  # type: ignore[no-untyped-call]
     document.new_page()
-    pdf = document.tobytes()
-    document.close()
+    pdf = cast(bytes, document.tobytes())  # type: ignore[no-untyped-call]
+    document.close()  # type: ignore[no-untyped-call]
     uploaded = client.post(
         "/api/v1/files/resume",
         headers={"X-CSRF-Token": csrf_token},
@@ -1071,14 +1080,14 @@ def test_resume_upload_fails_closed_and_enforces_size_limit(
     storage = MemoryPrivateFileStorage()
     scanner = MemoryMalwareScanner()
     scanner.unavailable = True
-    client.app.state.file_storage = storage
-    client.app.state.malware_scanner = scanner
+    cast(FastAPI, client.app).state.file_storage = storage
+    cast(FastAPI, client.app).state.malware_scanner = scanner
     headers = {"X-CSRF-Token": csrf_token}
 
-    document = pymupdf.open()
+    document = pymupdf.open()  # type: ignore[no-untyped-call]
     document.new_page()
-    pdf = document.tobytes()
-    document.close()
+    pdf = cast(bytes, document.tobytes())  # type: ignore[no-untyped-call]
+    document.close()  # type: ignore[no-untyped-call]
     scanner_down = client.post(
         "/api/v1/files/resume",
         headers=headers,
@@ -1420,3 +1429,50 @@ def test_phase6_notifications_reports_moderation_audit_and_bans(
             ).status_code
             == 204
         )
+
+
+def test_account_data_export_is_private_and_uses_an_explicit_allowlist(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, engine = auth_client
+    csrf_token = set_up_verified_user(client, sender, "export@example.com")
+    save_candidate_for_discovery(client, csrf_token, "Export Candidate")
+
+    response = client.get("/api/v1/auth/data-export")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "attachment" in response.headers["content-disposition"]
+    exported = response.json()
+    assert exported["export_version"] == 1
+    assert exported["account"]["email"] == "export@example.com"
+    assert exported["candidate_profile"]["full_name"] == "Export Candidate"
+    assert exported["referrer_profile"] is None
+    assert exported["resume_metadata"] is None
+    assert exported["integrations"] == []
+    assert "password_hash" not in response.text
+    assert "storage_key" not in response.text
+
+    async def export_event_exists() -> bool:
+        async with async_sessionmaker(engine)() as session:
+            return (
+                await session.scalar(
+                    select(AuditEvent.id).where(
+                        AuditEvent.event_type == "account.data_exported"
+                    )
+                )
+            ) is not None
+
+    assert asyncio.run(export_event_exists())
+
+
+def test_readiness_checks_database_cache_and_security_headers(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, _, _ = auth_client
+    response = client.get("/api/v1/health/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready"}
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["permissions-policy"] == (
+        "camera=(), microphone=(), geolocation=()"
+    )

@@ -40,6 +40,12 @@ class Settings:
             raise ValueError(
                 "APP_SECRET_KEY must be a unique value of at least 32 characters"
             )
+        database_url = os.getenv(
+            "DATABASE_URL",
+            "postgresql+asyncpg://referbridge:local-only-change-me"
+            "@localhost:5432/referbridge",
+        )
+        redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         smtp_username = os.getenv("SMTP_USERNAME") or None
         smtp_password = os.getenv("SMTP_PASSWORD") or None
         smtp_use_tls = os.getenv("SMTP_USE_TLS", "false").lower() == "true"
@@ -71,6 +77,9 @@ class Settings:
             not smtp_use_tls
             or not smtp_username
             or not smtp_password
+            or not database_url.startswith("postgresql+asyncpg://")
+            or "local-only-change-me" in database_url
+            or not redis_url.startswith("rediss://")
             or not origins
             or any(not origin.startswith("https://") for origin in origins)
             or not file_storage_endpoint_url.startswith("https://")
@@ -90,11 +99,9 @@ class Settings:
             app_env=app_env,
             app_secret_key=secret_key,
             database_url=os.getenv(
-                "DATABASE_URL",
-                "postgresql+asyncpg://referbridge:local-only-change-me"
-                "@localhost:5432/referbridge",
+                "DATABASE_URL", database_url
             ),
-            redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+            redis_url=redis_url,
             smtp_host=os.getenv("SMTP_HOST", "localhost"),
             smtp_port=int(os.getenv("SMTP_PORT", "1025")),
             smtp_from=os.getenv("SMTP_FROM", "ReferBridge <noreply@referbridge.local>"),

@@ -10,6 +10,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import Settings
+from app.core.database import postgres_ssl_context
 from app.core.security import utc_now
 from app.modules.auth.email import EmailDeliveryError, EmailSender, SMTPEmailSender
 from app.modules.auth.models import AuthSession, EmailToken, User
@@ -99,7 +100,13 @@ async def run_once(
 
 async def run_worker() -> None:
     settings = Settings.from_env()
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    engine = create_async_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        connect_args={"ssl": postgres_ssl_context()}
+        if settings.app_env == "production"
+        else {},
+    )
     factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     sender = SMTPEmailSender(settings)
     try:

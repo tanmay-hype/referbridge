@@ -6,6 +6,8 @@ from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +42,7 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.auth.email import EmailDeliveryError, EmailSender
 from app.modules.auth.models import AuthSession, User
+from app.modules.auth.privacy import build_data_export
 from app.modules.auth.schemas import (
     EmailRequest,
     LoginRequest,
@@ -54,7 +57,9 @@ from app.modules.auth.schemas import (
 from app.modules.auth.service import consume_email_code, issue_email_code
 from app.modules.files.models import CandidateResume
 from app.modules.files.storage import PrivateFileStorage, StorageUnavailable
-from app.modules.moderation.models import record_audit_event
+from app.modules.moderation.models import (
+    record_audit_event,
+)
 from app.modules.onboarding.models import CandidateProfile
 
 logger = logging.getLogger(__name__)
@@ -319,6 +324,24 @@ async def get_me(
     authenticated: Annotated[AuthenticatedSession, Depends(require_authenticated)],
 ) -> UserResponse:
     return user_response(authenticated.user)
+
+
+@router.get("/data-export", tags=["privacy"])
+async def export_account_data(
+    authenticated: Annotated[AuthenticatedSession, Depends(require_authenticated)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> JSONResponse:
+    export = await build_data_export(session, authenticated.user)
+    await session.commit()
+    return JSONResponse(
+        content=jsonable_encoder(export),
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": (
+                'attachment; filename="referbridge-data-export.json"'
+            ),
+        },
+    )
 
 
 @router.get("/sessions", response_model=list[SessionResponse])

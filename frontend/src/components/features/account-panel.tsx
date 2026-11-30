@@ -110,6 +110,39 @@ export function AccountPanel() {
     }
   }
 
+  async function downloadDataExport() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest<Record<string, unknown>>(
+        "/api/v1/auth/data-export",
+      );
+      if (!data) {
+        throw new Error("The data export was empty.");
+      }
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(data, null, 2)], {
+          type: "application/json",
+        }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "referbridge-data-export.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice("Your account data export has been downloaded.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not export account data.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deleteAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -166,6 +199,16 @@ export function AccountPanel() {
         >
           Sign out
         </button>
+        <button
+          className="secondary-button"
+          type="button"
+          disabled={busy}
+          onClick={() => void downloadDataExport()}
+        >
+          Download my data
+        </button>
+        {error && <p className="form-feedback error" role="alert">{error}</p>}
+        {notice && <p className="form-feedback success" role="status">{notice}</p>}
       </section>
 
       <section className="account-card">
