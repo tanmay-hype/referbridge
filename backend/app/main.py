@@ -20,6 +20,14 @@ from app.db.base import Base
 from app.modules.auth.email import EmailSender, SMTPEmailSender
 from app.modules.auth.models import AuthSession, EmailToken, User
 from app.modules.auth.router import router as auth_router
+from app.modules.files.limits import MAX_MULTIPART_OVERHEAD_BYTES, MAX_RESUME_BYTES
+from app.modules.files.models import CandidateResume
+from app.modules.files.router import router as files_router
+from app.modules.files.scanner import ClamAVScanner, MalwareScanner
+from app.modules.files.storage import PrivateFileStorage, S3PrivateFileStorage
+from app.modules.integrations.models import CandidateIntegration
+from app.modules.integrations.providers import ProfileFetcher, PublicProfileFetcher
+from app.modules.integrations.router import router as integrations_router
 from app.modules.onboarding.models import (
     CandidateProfile,
     Company,
@@ -37,6 +45,8 @@ _ = (
     EmailToken,
     User,
     CandidateProfile,
+    CandidateResume,
+    CandidateIntegration,
     Company,
     CompanyDomain,
     ReferrerProfile,
@@ -52,6 +62,9 @@ def create_app(
     email_sender: EmailSender | None = None,
     redis_client: Any | None = None,
     check_redis_on_startup: bool = True,
+    file_storage: PrivateFileStorage | None = None,
+    malware_scanner: MalwareScanner | None = None,
+    profile_fetcher: ProfileFetcher | None = None,
 ) -> FastAPI:
     app_settings = settings or Settings.from_env()
     owns_engine = session_factory is None
@@ -92,15 +105,44 @@ def create_app(
     app.state.session_factory = factory
     app.state.email_sender = email_sender or SMTPEmailSender(app_settings)
     app.state.redis = redis
+    app.state.file_storage = (
+        file_storage if file_storage is not None else S3PrivateFileStorage(app_settings)
+    )
+    app.state.malware_scanner = (
+        malware_scanner
+        if malware_scanner is not None
+        else ClamAVScanner(app_settings.clamav_host, app_settings.clamav_port)
+    )
+    app.state.profile_fetcher = (
+        profile_fetcher if profile_fetcher is not None else PublicProfileFetcher()
+    )
     app.include_router(auth_router)
     app.include_router(onboarding_router)
     app.include_router(discovery_router)
     app.include_router(referrals_router)
+    app.include_router(files_router)
+    app.include_router(integrations_router)
 
     @app.middleware("http")
     async def enforce_origin_and_security_headers(
         request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
+        if request.method == "POST" and request.url.path == "/api/v1/files/resume":
+            content_length = request.headers.get("content-length")
+            try:
+                body_size = int(content_length) if content_length is not None else -1
+            except ValueError:
+                body_size = -1
+            if body_size < 0:
+                return JSONResponse(
+                    status_code=411,
+                    content={"detail": "A valid Content-Length header is required"},
+                )
+            if body_size > MAX_RESUME_BYTES + MAX_MULTIPART_OVERHEAD_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": "Resume exceeds the 10 MiB upload limit"},
+                )
         origin = request.headers.get("origin")
         if (
             request.method in UNSAFE_METHODS
@@ -119,6 +161,8 @@ def create_app(
                 "/api/v1/onboarding",
                 "/api/v1/discovery",
                 "/api/v1/referrals",
+                "/api/v1/files",
+                "/api/v1/candidate/integrations",
             )
         ):
             response.headers["Cache-Control"] = "no-store"

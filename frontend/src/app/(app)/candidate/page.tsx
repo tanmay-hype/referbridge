@@ -39,6 +39,43 @@ type Referral = {
   identity_reveal_consented_at: string | null;
 };
 
+type Resume = {
+  id: string;
+  file_name: string;
+  file_size: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type ResumeDownload = {
+  url: string;
+  expires_in: number;
+};
+
+type IntegrationProvider = "github" | "leetcode" | "hackerrank" | "hackerearth";
+
+type ProfileIntegration = {
+  provider: IntegrationProvider;
+  username: string;
+  profile_url: string;
+  public_repositories: number | null;
+  followers: number | null;
+  ranking: number | null;
+  solved_count: number | null;
+  synced_at: string;
+};
+
+const integrationProviders: Record<IntegrationProvider, string> = {
+  github: "GitHub",
+  leetcode: "LeetCode",
+  hackerrank: "HackerRank",
+  hackerearth: "HackerEarth",
+};
+
+function isIntegrationProvider(value: string): value is IntegrationProvider {
+  return Object.hasOwn(integrationProviders, value);
+}
+
 function messageFrom(reason: unknown): string {
   return reason instanceof Error ? reason.message : "The request failed.";
 }
@@ -47,6 +84,12 @@ export default function CandidatePage() {
   const router = useRouter();
   const [results, setResults] = useState<ReferrerCard[]>([]);
   const [requests, setRequests] = useState<Referral[]>([]);
+  const [resume, setResume] = useState<Resume | null>(null);
+  const [resumeDownloadUrl, setResumeDownloadUrl] = useState("");
+  const [integrations, setIntegrations] = useState<ProfileIntegration[]>([]);
+  const [integrationProvider, setIntegrationProvider] =
+    useState<IntegrationProvider>("github");
+  const [integrationUsername, setIntegrationUsername] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [targetRoles, setTargetRoles] = useState<string[]>([]);
   const [selected, setSelected] = useState<ReferrerCard>();
@@ -63,6 +106,26 @@ export default function CandidatePage() {
   const loadRequests = useCallback(async () => {
     const data = await apiRequest<Referral[]>("/api/v1/referrals");
     setRequests(data ?? []);
+  }, []);
+
+  const loadResume = useCallback(async () => {
+    try {
+      const data = await apiRequest<Resume>("/api/v1/files/resume");
+      setResume(data ?? null);
+    } catch (reason) {
+      if (reason instanceof ApiRequestError && reason.status === 404) {
+        setResume(null);
+        return;
+      }
+      throw reason;
+    }
+  }, []);
+
+  const loadIntegrations = useCallback(async () => {
+    const data = await apiRequest<ProfileIntegration[]>(
+      "/api/v1/candidate/integrations",
+    );
+    setIntegrations(data ?? []);
   }, []);
 
   const search = useCallback(
@@ -100,6 +163,8 @@ export default function CandidatePage() {
         setTargetRoles(onboarding.candidate.target_roles);
         setTargetRole(onboarding.candidate.target_roles[0] ?? "");
         setRequests(referralData ?? []);
+        await Promise.all([loadResume(), loadIntegrations()]);
+        if (!active) return;
         const discovery = await apiRequest<DiscoveryPage>(
           "/api/v1/discovery/referrers?limit=20",
         );
@@ -123,7 +188,113 @@ export default function CandidatePage() {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [loadIntegrations, loadResume, router]);
+
+  async function uploadResume(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<Resume>("/api/v1/files/resume", {
+        method: "POST",
+        body: data,
+      });
+      setResume(saved ?? null);
+      setResumeDownloadUrl("");
+      setNotice("Your resume was scanned, sanitized, and stored privately.");
+      form.reset();
+    } catch (reason) {
+      setError(messageFrom(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createResumeDownloadUrl() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await apiRequest<ResumeDownload>(
+        "/api/v1/files/resume/download-url",
+      );
+      setResumeDownloadUrl(result?.url ?? "");
+      setNotice("Private download link created. It expires in five minutes.");
+    } catch (reason) {
+      setError(messageFrom(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeResume() {
+    if (!window.confirm("Permanently remove your resume?")) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest("/api/v1/files/resume", { method: "DELETE" });
+      setResume(null);
+      setResumeDownloadUrl("");
+      setNotice("Your resume was removed.");
+    } catch (reason) {
+      setError(messageFrom(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function connectIntegration(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<ProfileIntegration>(
+        `/api/v1/candidate/integrations/${integrationProvider}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ username: integrationUsername }),
+        },
+      );
+      if (!saved) throw new Error("The integration response was empty.");
+      setIntegrations((current) => [
+        ...current.filter((item) => item.provider !== saved.provider),
+        saved,
+      ]);
+      setIntegrationUsername("");
+      setNotice(`${integrationProviders[saved.provider]} public profile saved.`);
+    } catch (reason) {
+      setError(messageFrom(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeIntegration(provider: IntegrationProvider) {
+    if (!window.confirm(`Remove your ${integrationProviders[provider]} profile?`)) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`/api/v1/candidate/integrations/${provider}`, {
+        method: "DELETE",
+      });
+      setIntegrations((current) =>
+        current.filter((item) => item.provider !== provider),
+      );
+      setNotice(`${integrationProviders[provider]} profile removed.`);
+    } catch (reason) {
+      setError(messageFrom(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submitRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -204,6 +375,146 @@ export default function CandidatePage() {
       </div>
       {error && <p className="form-feedback error" role="alert">{error}</p>}
       {notice && <p className="form-feedback success" role="status">{notice}</p>}
+
+      <section className="account-card">
+        <p className="eyebrow">Private document</p>
+        <h2>Your resume</h2>
+        <p className="account-meta">
+          Only you can access this file. It is malware-scanned and flattened
+          into an image-only PDF before storage, so its text will not be
+          searchable or selectable.
+        </p>
+        {resume ? (
+          <div className="workflow-content">
+            <p className="account-meta">
+              {resume.file_name} · {(resume.file_size / 1024).toFixed(0)} KB
+            </p>
+            <div className="workflow-actions">
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={busy}
+                onClick={() => void createResumeDownloadUrl()}
+              >
+                Create private download link
+              </button>
+              {resumeDownloadUrl && (
+                <a
+                  className="secondary-button"
+                  href={resumeDownloadUrl}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  Download sanitized resume
+                </a>
+              )}
+              <button
+                className="text-button"
+                type="button"
+                disabled={busy}
+                onClick={() => void removeResume()}
+              >
+                Remove resume
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="account-meta">No resume uploaded.</p>
+        )}
+        <form className="auth-form" onSubmit={uploadResume}>
+          <label>
+            Upload or replace resume (PDF, max 10 MiB)
+            <input
+              accept="application/pdf,.pdf"
+              name="file"
+              required
+              type="file"
+            />
+          </label>
+          <button className="button form-button" type="submit" disabled={busy}>
+            {resume ? "Replace resume" : "Upload resume"}
+          </button>
+        </form>
+      </section>
+
+      <section className="account-card">
+        <p className="eyebrow">Optional connections</p>
+        <h2>Public coding profiles</h2>
+        <p className="account-meta">
+          We check that a public profile can be reached and save only its
+          username and a small public summary. This does not verify ownership or
+          share the profile with referrers.
+        </p>
+        <form className="auth-form" onSubmit={connectIntegration}>
+          <label>
+            Platform
+            <select
+              value={integrationProvider}
+              onChange={(event) => {
+                if (isIntegrationProvider(event.target.value)) {
+                  setIntegrationProvider(event.target.value);
+                }
+              }}
+            >
+              {Object.entries(integrationProviders).map(([provider, label]) => (
+                <option key={provider} value={provider}>{label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Username
+            <input
+              required
+              minLength={1}
+              maxLength={40}
+              autoComplete="off"
+              value={integrationUsername}
+              onChange={(event) => setIntegrationUsername(event.target.value)}
+            />
+          </label>
+          <button className="button form-button" type="submit" disabled={busy}>
+            Save public profile
+          </button>
+        </form>
+        {integrations.length === 0 ? (
+          <p className="account-meta">No public profiles connected.</p>
+        ) : (
+          <ul className="workflow-list">
+            {integrations.map((integration) => (
+              <li className="workflow-card" key={integration.provider}>
+                <div>
+                  <a
+                    href={integration.profile_url}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    {integrationProviders[integration.provider]} ·{" "}
+                    {integration.username}
+                  </a>
+                  <p className="account-meta">
+                    {integration.public_repositories !== null &&
+                      `${integration.public_repositories} public repositories`}
+                    {integration.followers !== null &&
+                      ` · ${integration.followers} followers`}
+                    {integration.ranking !== null &&
+                      ` · rank ${integration.ranking}`}
+                    {integration.solved_count !== null &&
+                      ` · ${integration.solved_count} solved`}
+                  </p>
+                </div>
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void removeIntegration(integration.provider)}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="account-card">
         <form className="discovery-filters" onSubmit={runSearch}>

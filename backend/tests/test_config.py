@@ -20,5 +20,11 @@ def test_production_requires_secret_and_authenticated_tls_email(
         Settings.from_env()
 
     monkeypatch.setenv("ALLOWED_ORIGINS", "https://referbridge.example")
+    monkeypatch.setenv("FILE_STORAGE_ENDPOINT_URL", "https://storage.internal.example")
+    monkeypatch.setenv(
+        "FILE_STORAGE_PUBLIC_ENDPOINT_URL", "https://files.referbridge.example"
+    )
+    monkeypatch.setenv("FILE_STORAGE_ACCESS_KEY", "referbridge-storage")
+    monkeypatch.setenv("FILE_STORAGE_SECRET_KEY", "a" * 40)
     production_settings = Settings.from_env()
     assert production_settings.secure_cookies

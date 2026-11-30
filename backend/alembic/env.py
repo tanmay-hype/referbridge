@@ -11,10 +11,18 @@ from alembic import context
 from app.core.config import Settings
 from app.db.base import Base
 from app.modules.auth import models as auth_models
+from app.modules.files import models as file_models
+from app.modules.integrations import models as integration_models
 from app.modules.onboarding import models as onboarding_models
 from app.modules.referrals import models as referral_models
 
-_ = (auth_models, onboarding_models, referral_models)
+_ = (
+    auth_models,
+    file_models,
+    integration_models,
+    onboarding_models,
+    referral_models,
+)
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

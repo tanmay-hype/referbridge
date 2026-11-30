@@ -52,6 +52,9 @@ from app.modules.auth.schemas import (
     VerifyEmailRequest,
 )
 from app.modules.auth.service import consume_email_code, issue_email_code
+from app.modules.files.models import CandidateResume
+from app.modules.files.storage import PrivateFileStorage, StorageUnavailable
+from app.modules.onboarding.models import CandidateProfile
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -442,6 +445,26 @@ async def delete_account(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Account confirmation failed",
         )
+    resume_key = await session.scalar(
+        select(CandidateResume.storage_key)
+        .join(
+            CandidateProfile,
+            CandidateResume.candidate_profile_id == CandidateProfile.id,
+        )
+        .where(CandidateProfile.user_id == authenticated.user.id)
+    )
+    if resume_key is not None:
+        storage = cast(PrivateFileStorage, request.app.state.file_storage)
+        try:
+            await storage.delete(resume_key)
+        except StorageUnavailable as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Private resume cleanup is unavailable; account deletion was "
+                    "not completed"
+                ),
+            ) from exc
     await session.delete(authenticated.user)
     await session.commit()
     clear_session_cookies(response, request)

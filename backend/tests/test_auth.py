@@ -5,9 +5,10 @@ import time
 from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -17,6 +18,15 @@ from app.core.security import hash_csrf_token, hash_session_token
 from app.db.base import Base
 from app.main import create_app
 from app.modules.auth.models import AuthSession, EmailToken, User
+from app.modules.files.scanner import ScannerUnavailable
+from app.modules.files.storage import StorageUnavailable
+from app.modules.integrations.models import CandidateIntegration
+from app.modules.integrations.providers import (
+    ProfileNotFound,
+    ProfileProvider,
+    ProfileProviderUnavailable,
+    ProfileSnapshot,
+)
 from app.modules.onboarding.models import ReferrerProfile
 
 
@@ -61,6 +71,35 @@ class MemoryRateLimitRedis:
         return 1
 
 
+class MemoryPrivateFileStorage:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    async def put(self, key: str, payload: bytes) -> None:
+        self.objects[key] = payload
+
+    async def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
+
+    async def presign_download(self, key: str) -> str:
+        if key not in self.objects:
+            raise StorageUnavailable
+        return f"https://files.example.test/{key}?signature=test"
+
+
+class MemoryMalwareScanner:
+    def __init__(self) -> None:
+        self.scanned: list[bytes] = []
+        self.clean = True
+        self.unavailable = False
+
+    async def scan(self, payload: bytes) -> bool:
+        self.scanned.append(payload)
+        if self.unavailable:
+            raise ScannerUnavailable
+        return self.clean
+
+
 @pytest.fixture
 def auth_client(
     tmp_path: Path,
@@ -95,6 +134,13 @@ def auth_client(
             smtp_password=None,
             smtp_use_tls=False,
             allowed_origins=("http://localhost:3000",),
+            file_storage_endpoint_url="http://object-storage:8333",
+            file_storage_public_endpoint_url="http://localhost:9000",
+            file_storage_access_key="test-storage-key",
+            file_storage_secret_key="test-secret-key",
+            file_storage_bucket="referbridge-test",
+            clamav_host="localhost",
+            clamav_port=3310,
         ),
         session_factory=factory,
         email_sender=sender,
@@ -859,3 +905,321 @@ def test_blind_discovery_request_state_machine_idor_and_quota(
                     json=request_payload,
                 )
                 assert over_quota.status_code == 409
+
+
+def test_private_resume_upload_sanitization_download_and_deletion(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    import pymupdf
+
+    client, sender, _ = auth_client
+    csrf_token = set_up_verified_user(client, sender, "resume-owner@example.com")
+    save_candidate_for_discovery(client, csrf_token, "Resume Owner")
+    storage = MemoryPrivateFileStorage()
+    scanner = MemoryMalwareScanner()
+    client.app.state.file_storage = storage
+    client.app.state.malware_scanner = scanner
+    headers = {"X-CSRF-Token": csrf_token}
+
+    def pdf_with_metadata(title: str) -> bytes:
+        document = pymupdf.open()
+        page = document.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Private searchable resume text")
+        document.set_metadata({"title": title, "author": "Private Candidate"})
+        payload = document.tobytes()
+        document.close()
+        return payload
+
+    original = pdf_with_metadata("Private original title")
+    wrong_type = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={"file": ("resume.txt", original, "text/plain")},
+    )
+    assert wrong_type.status_code == 415
+
+    scanner.clean = False
+    infected = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={"file": ("resume.pdf", original, "application/pdf")},
+    )
+    assert infected.status_code == 422
+    assert not storage.objects
+    scanner.clean = True
+
+    invalid_pdf = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={
+            "file": (
+                "resume.pdf",
+                b"%PDF-not a valid document",
+                "application/pdf",
+            )
+        },
+    )
+    assert invalid_pdf.status_code == 422
+    assert not storage.objects
+
+    uploaded = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={"file": ("private-name.pdf", original, "application/pdf")},
+    )
+    assert uploaded.status_code == 201
+    assert uploaded.json()["file_name"] == "resume.pdf"
+    assert "private-name" not in uploaded.text
+    first_key = next(iter(storage.objects))
+    sanitized = pymupdf.open(stream=storage.objects[first_key], filetype="pdf")
+    assert sanitized.page_count == 1
+    assert sanitized[0].get_text() == ""
+    assert len(sanitized[0].get_images()) == 1
+    assert sanitized.metadata["title"] == ""
+    assert sanitized.metadata["author"] == ""
+    sanitized.close()
+    assert scanner.scanned[-1] == storage.objects[first_key]
+
+    download = client.get("/api/v1/files/resume/download-url")
+    assert download.status_code == 200
+    assert download.json()["expires_in"] == 300
+    assert download.json()["url"].startswith("https://files.example.test/resumes/")
+
+    with TestClient(client.app) as stranger:
+        stranger_csrf = set_up_verified_user(
+            stranger, sender, "resume-stranger@example.com"
+        )
+        assert stranger.get("/api/v1/files/resume").status_code == 409
+        assert stranger.get("/api/v1/files/resume/download-url").status_code == 404
+        assert (
+            stranger.delete(
+                "/api/v1/files/resume",
+                headers={"X-CSRF-Token": stranger_csrf},
+            ).status_code
+            == 404
+        )
+
+    replacement = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={
+            "file": (
+                "replacement.pdf",
+                pdf_with_metadata("Replacement title"),
+                "application/pdf",
+            )
+        },
+    )
+    assert replacement.status_code == 201
+    assert len(storage.objects) == 1
+    assert first_key not in storage.objects
+    deleted = client.delete("/api/v1/files/resume", headers=headers)
+    assert deleted.status_code == 204
+    assert not storage.objects
+
+
+def test_account_deletion_removes_private_resume(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    import pymupdf
+
+    client, sender, _ = auth_client
+    email = "resume-deletion@example.com"
+    csrf_token = set_up_verified_user(client, sender, email)
+    save_candidate_for_discovery(client, csrf_token, "Resume Deletion")
+    storage = MemoryPrivateFileStorage()
+    client.app.state.file_storage = storage
+    client.app.state.malware_scanner = MemoryMalwareScanner()
+
+    document = pymupdf.open()
+    document.new_page()
+    pdf = document.tobytes()
+    document.close()
+    uploaded = client.post(
+        "/api/v1/files/resume",
+        headers={"X-CSRF-Token": csrf_token},
+        files={"file": ("resume.pdf", pdf, "application/pdf")},
+    )
+    assert uploaded.status_code == 201
+    assert storage.objects
+
+    deleted = client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"email": email, "password": "correct horse battery staple"},
+    )
+    assert deleted.status_code == 204
+    assert not storage.objects
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_resume_upload_fails_closed_and_enforces_size_limit(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    import pymupdf
+
+    client, sender, _ = auth_client
+    csrf_token = set_up_verified_user(client, sender, "resume-limits@example.com")
+    save_candidate_for_discovery(client, csrf_token, "Resume Limits")
+    storage = MemoryPrivateFileStorage()
+    scanner = MemoryMalwareScanner()
+    scanner.unavailable = True
+    client.app.state.file_storage = storage
+    client.app.state.malware_scanner = scanner
+    headers = {"X-CSRF-Token": csrf_token}
+
+    document = pymupdf.open()
+    document.new_page()
+    pdf = document.tobytes()
+    document.close()
+    scanner_down = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={"file": ("resume.pdf", pdf, "application/pdf")},
+    )
+    assert scanner_down.status_code == 503
+    assert not storage.objects
+
+    scanner.unavailable = False
+    oversized = client.post(
+        "/api/v1/files/resume",
+        headers=headers,
+        files={
+            "file": (
+                "oversized.pdf",
+                b"%PDF-" + b"x" * (10 * 1024 * 1024 + 1),
+                "application/pdf",
+            )
+        },
+    )
+    assert oversized.status_code == 413
+    assert not storage.objects
+
+
+def test_candidate_profile_integrations_are_private_and_failure_safe(
+    auth_client: tuple[TestClient, CapturingEmailSender, Any],
+) -> None:
+    client, sender, engine = auth_client
+    csrf_token = set_up_verified_user(
+        client, sender, "profile-integrations@example.com"
+    )
+    headers = {"X-CSRF-Token": csrf_token}
+
+    before_profile = client.get("/api/v1/candidate/integrations")
+    assert before_profile.status_code == 409
+    assert before_profile.headers["Cache-Control"] == "no-store"
+    save_candidate_for_discovery(client, csrf_token, "Integration Candidate")
+
+    class FakeProfileFetcher:
+        def __init__(self) -> None:
+            self.failure: Exception | None = None
+            self.calls: list[tuple[ProfileProvider, str]] = []
+
+        async def fetch(
+            self, provider: ProfileProvider, username: str
+        ) -> ProfileSnapshot:
+            self.calls.append((provider, username))
+            if self.failure is not None:
+                raise self.failure
+            return ProfileSnapshot(
+                provider=provider,
+                username=username,
+                profile_url=f"https://github.com/{username}",
+                public_repositories=12,
+                followers=4,
+            )
+
+    fetcher = FakeProfileFetcher()
+    cast(FastAPI, client.app).state.profile_fetcher = fetcher
+    missing_csrf = client.put(
+        "/api/v1/candidate/integrations/github",
+        json={"username": "candidate"},
+    )
+    assert missing_csrf.status_code == 403
+
+    invalid_username = client.put(
+        "/api/v1/candidate/integrations/github",
+        headers=headers,
+        json={"username": "../other-host"},
+    )
+    assert invalid_username.status_code == 422
+    assert fetcher.calls == []
+
+    saved = client.put(
+        "/api/v1/candidate/integrations/github",
+        headers=headers,
+        json={"username": "candidate"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["profile_url"] == "https://github.com/candidate"
+    assert saved.json()["public_repositories"] == 12
+    assert "full_name" not in saved.json()
+
+    fetcher.failure = ProfileProviderUnavailable()
+    failed_refresh = client.put(
+        "/api/v1/candidate/integrations/github",
+        headers=headers,
+        json={"username": "new-username"},
+    )
+    assert failed_refresh.status_code == 503
+    assert "was not changed" in failed_refresh.json()["detail"]
+    assert client.get("/api/v1/candidate/integrations").json()[0]["username"] == (
+        "candidate"
+    )
+
+    fetcher.failure = ProfileNotFound()
+    missing_provider_profile = client.put(
+        "/api/v1/candidate/integrations/github",
+        headers=headers,
+        json={"username": "missing"},
+    )
+    assert missing_provider_profile.status_code == 404
+    assert client.get("/api/v1/candidate/integrations").json()[0]["username"] == (
+        "candidate"
+    )
+
+    with TestClient(client.app) as other_client:
+        register(other_client, "other-integrations@example.com")
+        verify_email(other_client, sender, "other-integrations@example.com")
+        other_csrf = login(other_client, "other-integrations@example.com")
+        save_candidate_for_discovery(other_client, other_csrf, "Other Candidate")
+        assert other_client.get("/api/v1/candidate/integrations").json() == []
+        assert (
+            other_client.delete(
+                "/api/v1/candidate/integrations/github",
+                headers={"X-CSRF-Token": other_csrf},
+            ).status_code
+            == 404
+        )
+
+    removed = client.delete(
+        "/api/v1/candidate/integrations/github",
+        headers=headers,
+    )
+    assert removed.status_code == 204
+    assert client.get("/api/v1/candidate/integrations").json() == []
+
+    fetcher.failure = None
+    reconnected = client.put(
+        "/api/v1/candidate/integrations/github",
+        headers=headers,
+        json={"username": "candidate"},
+    )
+    assert reconnected.status_code == 200
+    deleted = client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers=headers,
+        json={
+            "email": "profile-integrations@example.com",
+            "password": "correct horse battery staple",
+        },
+    )
+    assert deleted.status_code == 204
+
+    async def count_integrations() -> int:
+        async with async_sessionmaker(engine)() as session:
+            return len((await session.scalars(select(CandidateIntegration))).all())
+
+    assert asyncio.run(count_integrations()) == 0

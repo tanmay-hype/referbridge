@@ -457,6 +457,13 @@ footer {
   min-width: 0;
 }
 
+.workflow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
 .workflow-card h3 {
   margin: 8px 0 4px;
   font-size: 18px;

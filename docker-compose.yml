@@ -41,6 +41,13 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      FILE_STORAGE_ENDPOINT_URL: ${FILE_STORAGE_ENDPOINT_URL:-http://object-storage:8333}
+      FILE_STORAGE_PUBLIC_ENDPOINT_URL: ${FILE_STORAGE_PUBLIC_ENDPOINT_URL:-http://localhost:9000}
+      FILE_STORAGE_ACCESS_KEY: ${FILE_STORAGE_ACCESS_KEY:-local-storage-key}
+      FILE_STORAGE_SECRET_KEY: ${FILE_STORAGE_SECRET_KEY:-local-storage-secret-change-me}
+      FILE_STORAGE_BUCKET: ${FILE_STORAGE_BUCKET:-referbridge-private}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -69,18 +76,26 @@ services:
     volumes:
       - ./frontend/src:/app/src
 
-  minio:
-    image: minio/minio:latest
+  object-storage:
+    image: chrislusf/seaweedfs:latest
     profiles: ["support"]
-    command: server /data --console-address ":9001"
+    command:
+      [
+        "server",
+        "-s3",
+        "-dir=/data",
+        "-ip=object-storage",
+        "-ip.bind=0.0.0.0",
+        "-s3.ip.bind=0.0.0.0",
+        "-s3.port=8333",
+      ]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-local-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local-minio-change-me}
+      AWS_ACCESS_KEY_ID: ${FILE_STORAGE_ACCESS_KEY:-local-storage-key}
+      AWS_SECRET_ACCESS_KEY: ${FILE_STORAGE_SECRET_KEY:-local-storage-secret-change-me}
     ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
+      - "127.0.0.1:9000:8333"
     volumes:
-      - minio_data:/data
+      - object_storage_data:/data
 
   clamav:
     image: clamav/clamav:stable
@@ -96,4 +111,4 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  object_storage_data:

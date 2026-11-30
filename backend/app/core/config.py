@@ -17,6 +17,13 @@ class Settings:
     smtp_password: str | None
     smtp_use_tls: bool
     allowed_origins: tuple[str, ...]
+    file_storage_endpoint_url: str
+    file_storage_public_endpoint_url: str
+    file_storage_access_key: str
+    file_storage_secret_key: str
+    file_storage_bucket: str
+    clamav_host: str
+    clamav_port: int
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -36,6 +43,21 @@ class Settings:
         smtp_username = os.getenv("SMTP_USERNAME") or None
         smtp_password = os.getenv("SMTP_PASSWORD") or None
         smtp_use_tls = os.getenv("SMTP_USE_TLS", "false").lower() == "true"
+        file_storage_endpoint_url = os.getenv(
+            "FILE_STORAGE_ENDPOINT_URL", "http://object-storage:8333"
+        )
+        file_storage_public_endpoint_url = os.getenv(
+            "FILE_STORAGE_PUBLIC_ENDPOINT_URL", "http://localhost:9000"
+        )
+        file_storage_access_key = os.getenv(
+            "FILE_STORAGE_ACCESS_KEY", "local-storage-key"
+        )
+        file_storage_secret_key = os.getenv(
+            "FILE_STORAGE_SECRET_KEY", "local-storage-secret-change-me"
+        )
+        file_storage_bucket = os.getenv("FILE_STORAGE_BUCKET", "referbridge-private")
+        clamav_host = os.getenv("CLAMAV_HOST", "clamav")
+        clamav_port = int(os.getenv("CLAMAV_PORT", "3310"))
 
         origins = tuple(
             origin.strip()
@@ -51,9 +73,18 @@ class Settings:
             or not smtp_password
             or not origins
             or any(not origin.startswith("https://") for origin in origins)
+            or not file_storage_endpoint_url.startswith("https://")
+            or not file_storage_public_endpoint_url.startswith("https://")
+            or file_storage_access_key == "local-storage-key"
+            or file_storage_secret_key == "local-storage-secret-change-me"
+            or len(file_storage_secret_key) < 32
+            or not file_storage_bucket
+            or not clamav_host
+            or not 1 <= clamav_port <= 65535
         ):
             raise ValueError(
-                "Production requires authenticated TLS email and HTTPS browser origins"
+                "Production requires authenticated TLS email, HTTPS browser origins "
+                "and object-storage endpoints, and a unique storage secret"
             )
         return cls(
             app_env=app_env,
@@ -71,6 +102,13 @@ class Settings:
             smtp_password=smtp_password,
             smtp_use_tls=smtp_use_tls,
             allowed_origins=origins,
+            file_storage_endpoint_url=file_storage_endpoint_url,
+            file_storage_public_endpoint_url=file_storage_public_endpoint_url,
+            file_storage_access_key=file_storage_access_key,
+            file_storage_secret_key=file_storage_secret_key,
+            file_storage_bucket=file_storage_bucket,
+            clamav_host=clamav_host,
+            clamav_port=clamav_port,
         )
 
     @property
